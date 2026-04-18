@@ -1,17 +1,168 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net"
 	"sort"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
+	"github.com/go-i2p/go-sam-bridge/lib/embedding"
+	"github.com/go-i2p/i2pkeys"
+	"github.com/go-i2p/sam3"
+	"github.com/makeworld-the-better-one/go-gemini"
 	gemtext "github.com/mcecode/gemtext-parser"
+	"github.com/sirupsen/logrus"
 )
+
+var activeSamAddr string
+var isI2PReady bool
+
+func checkPort(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 1*time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+func monitorI2PNetwork() {
+	testAddr := "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p"
+
+	for {
+		if isI2PReady {
+			time.Sleep(30 * time.Second)
+		} else {
+			time.Sleep(10 * time.Second)
+		}
+
+		sam, err := sam3.NewSAM(activeSamAddr)
+		if err != nil {
+			continue
+		}
+
+		sam.Config.SamHost, sam.Config.SamPort, _ = net.SplitHostPort(activeSamAddr)
+
+		keys, err := sam.NewKeys()
+		if err != nil {
+			sam.Close()
+			continue
+		}
+
+		sessionID := fmt.Sprintf("mipzda-ping-%d", time.Now().UnixNano())
+		stream, err := sam.NewStreamSession(sessionID, keys, sam3.Options_Default)
+		if err != nil {
+			sam.Close()
+			continue
+		}
+
+		conn, err := stream.DialI2P(i2pkeys.I2PAddr(testAddr))
+		if err == nil {
+			conn.Close()
+			if !isI2PReady {
+				logrus.Infof("I2P network is now READY! Successfully routed to %s", testAddr)
+				isI2PReady = true
+			}
+		} else {
+			if isI2PReady {
+				logrus.Warnf("I2P network connection lost. Failed to route to %s", testAddr)
+				isI2PReady = false
+			}
+		}
+
+		stream.Close()
+		sam.Close()
+	}
+}
+
+func fetchDocument(url string) (Document, error) {
+	logrus.Debugf("fetchDocument called for URL: %s", url)
+
+	if !strings.HasPrefix(url, "gemini://") {
+		url = "gemini://" + url
+	}
+
+	logrus.Debugf("Attempting to connect to active SAM bridge at %s", activeSamAddr)
+	sam, err := sam3.NewSAM(activeSamAddr)
+	if err != nil {
+		logrus.Errorf("Failed to connect to active SAM bridge at %s: %v", activeSamAddr, err)
+		return Document{}, fmt.Errorf("failed to connect to I2P SAM bridge at %s: %w", activeSamAddr, err)
+	}
+	defer sam.Close()
+	logrus.Infof("Successfully connected to I2P SAM bridge at %s", activeSamAddr)
+
+	sam.Config.SamHost, sam.Config.SamPort, _ = net.SplitHostPort(activeSamAddr)
+
+	logrus.Debug("Generating transient I2P keys...")
+	keys, err := sam.NewKeys()
+	if err != nil {
+		logrus.Errorf("Failed to generate transient I2P keys: %v", err)
+		return Document{}, fmt.Errorf("failed to generate transient I2P keys: %w", err)
+	}
+	logrus.Debugf("Transient I2P destination created: %s.b32.i2p", keys.Addr().Base32())
+
+	logrus.Debug("Creating I2P stream session...")
+	sessionID := fmt.Sprintf("mipzda-client-%d", time.Now().UnixNano())
+	stream, err := sam.NewStreamSession(sessionID, keys, sam3.Options_Default)
+	if err != nil {
+		logrus.Errorf("Failed to create I2P stream session: %v", err)
+		return Document{}, fmt.Errorf("failed to create I2P stream session: %w", err)
+	}
+	defer stream.Close()
+	logrus.Info("I2P stream session created successfully.")
+
+	client := &gemini.Client{
+		Proxy: func(dialer *net.Dialer, addr string) (net.Conn, error) {
+			logrus.Debugf("Gemini client Proxy dialing address: %s", addr)
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				host = addr
+			}
+			logrus.Debugf("Extracted I2P host: %s", host)
+			conn, err := stream.DialI2P(i2pkeys.I2PAddr(host))
+			if err != nil {
+				logrus.Errorf("stream.DialI2P failed for %s: %v", host, err)
+			} else {
+				logrus.Infof("Successfully established I2P TCP-like stream to %s", host)
+			}
+			return conn, err
+		},
+		Insecure: true,
+	}
+
+	logrus.Debugf("Initiating Gemini protocol fetch for %s...", url)
+	resp, err := client.Fetch(url)
+	if err != nil {
+		logrus.Errorf("Gemini Fetch failed: %v", err)
+		if strings.Contains(err.Error(), "CANT_REACH_PEER") || strings.Contains(err.Error(), "Can not reach peer") {
+			return Document{}, fmt.Errorf("Can not reach peer over I2P.\n\nIf you just started the embedded router, it may take 5-15 minutes for the I2P network to build tunnels and populate the network database. Please try again shortly.")
+		}
+		return Document{}, fmt.Errorf("failed to fetch gemini over I2P: %w", err)
+	}
+	defer resp.Body.Close()
+	logrus.Infof("Gemini fetch succeeded with status %d", resp.Status)
+
+	if resp.Status != 20 {
+		return Document{}, fmt.Errorf("server returned error status: %d %s", resp.Status, resp.Meta)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		logrus.Errorf("Failed to read response body: %v", err)
+		return Document{}, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	logrus.Debug("Parsing Gemtext response...")
+	return ParseGemtext(string(body)), nil
+}
 
 type TagNode struct {
 	Name     string
@@ -67,6 +218,57 @@ func sortTree(node *TagNode) {
 }
 
 func main() {
+	// Enable verbose debugging
+	logger := logrus.New()
+	logger.SetLevel(logrus.DebugLevel)
+
+	externalAddr := "192.168.1.11:7656"
+	localAddr := "127.0.0.1:7656"
+	var tcpListener net.Listener
+
+	if checkPort(externalAddr) {
+		activeSamAddr = externalAddr
+		logger.Infof("Found external I2P router at %s", activeSamAddr)
+	} else if checkPort(localAddr) {
+		activeSamAddr = localAddr
+		logger.Infof("Found local I2P router at %s", activeSamAddr)
+	} else {
+		logger.Info("No running I2P router found. Starting embedded router...")
+		activeSamAddr = localAddr
+
+		var err error
+		tcpListener, err = net.Listen("tcp", localAddr)
+		if err != nil {
+			logger.Fatalf("Failed to bind local port for embedded router: %v", err)
+		}
+
+		bridge, err := embedding.New(
+			embedding.WithListenAddr(localAddr),
+			embedding.WithListener(tcpListener),
+			embedding.WithLogger(logger),
+		)
+		if err != nil {
+			logger.Fatalf("Failed to initialize embedded I2P router: %v", err)
+		}
+
+		if err := bridge.Start(context.Background()); err != nil {
+			logger.Fatalf("Embedded SAM bridge failed to start: %v", err)
+		}
+		logger.Info("Embedded I2P Router and SAM bridge started successfully")
+
+		go func() {
+			for {
+				time.Sleep(1 * time.Second)
+				if !bridge.Running() {
+					logger.Fatalf("CRITICAL ERROR: Embedded SAM bridge stopped unexpectedly in the background!")
+				}
+			}
+		}()
+	}
+
+	// Start background network readiness monitor
+	go monitorI2PNetwork()
+
 	myApp := app.New()
 	myWindow := myApp.NewWindow("Mipzda - I2P Gemini Portal")
 	myWindow.Resize(fyne.NewSize(800, 600))
@@ -102,7 +304,6 @@ func main() {
 			}
 		}
 
-		// Find the node for the path
 		current := tagRoot
 		if tagPath != "" {
 			parts := strings.Split(tagPath, "/")
@@ -136,7 +337,6 @@ func main() {
 		renderDocument(filteredDocs[id], docView)
 	}
 
-	// Tag Explorer
 	tree := widget.NewTree(
 		func(id string) []string {
 			node := findNode(tagRoot, id)
@@ -167,26 +367,59 @@ func main() {
 		updateDocList(id)
 	}
 
-	// Search bar for tags
 	searchEntry := widget.NewEntry()
 	searchEntry.SetPlaceHolder("Search tags...")
-	searchEntry.OnChanged = func(s string) {
-		// Simple filter logic could go here
-	}
+
+	addressEntry := widget.NewEntry()
+	addressEntry.SetPlaceHolder("Enter .b32.i2p address...")
+	
+	goBtn := widget.NewButton("Go", func() {
+		url := addressEntry.Text
+		if url == "" {
+			return
+		}
+		
+		docView.Objects = nil
+		loadingLabel := widget.NewLabel(fmt.Sprintf("Loading %s over I2P...", url))
+		loadingLabel.TextStyle = fyne.TextStyle{Italic: true}
+		loadingLabel.Wrapping = fyne.TextWrapWord
+		docView.Add(loadingLabel)
+		docView.Refresh()
+
+		go func() {
+			doc, err := fetchDocument(url)
+			if err != nil {
+				docView.Objects = nil
+				errLabel := widget.NewLabel(fmt.Sprintf("Error fetching document:\n%v", err))
+				errLabel.TextStyle = fyne.TextStyle{Bold: true}
+				errLabel.Wrapping = fyne.TextWrapWord
+				docView.Add(errLabel)
+				docView.Refresh()
+				return
+			}
+			renderDocument(doc, docView)
+		}()
+	})
+
+	topBar := container.NewBorder(nil, nil, nil, goBtn, addressEntry)
 
 	left := container.NewBorder(searchEntry, nil, nil, nil, tree)
-	right := container.NewHSplit(docList, docScroll)
-	right.SetOffset(0.3)
+	splitRight := container.NewHSplit(docList, docScroll)
+	splitRight.SetOffset(0.3)
+	right := container.NewBorder(topBar, nil, nil, nil, splitRight)
 
 	split := container.NewHSplit(left, right)
 	split.SetOffset(0.3)
 
 	myWindow.SetContent(split)
 
-	// Initial load
 	updateDocList("")
-	
 	myWindow.ShowAndRun()
+
+	if tcpListener != nil {
+		logrus.Info("Closing embedded TCP listener.")
+		tcpListener.Close()
+	}
 }
 
 func findNode(root *TagNode, path string) *TagNode {
@@ -222,7 +455,6 @@ func renderDocument(doc Document, docView *fyne.Container) {
 			block := strings.Join(preformatBuffer, "\n")
 			label := widget.NewLabel(block)
 			label.TextStyle = fyne.TextStyle{Monospace: true}
-			// Use a scrollable container so long lines don't break layout
 			scroll := container.NewHScroll(label)
 			docView.Add(scroll)
 			preformatBuffer = nil
@@ -230,7 +462,6 @@ func renderDocument(doc Document, docView *fyne.Container) {
 	}
 
 	for _, elem := range doc.Parsed {
-		// Handle Preformatted Text State
 		if inPreformat {
 			if elem.Type() == gemtext.ElementTypes.PreformatToggle() {
 				inPreformat = false
@@ -239,9 +470,6 @@ func renderDocument(doc Document, docView *fyne.Container) {
 				t := elem.(gemtext.Text)
 				preformatBuffer = append(preformatBuffer, t.Text())
 			} else {
-				// The parser technically shouldn't yield other types inside preformat,
-				// but if it does, treat their raw text representation as preformat.
-				// For safety, let's just append the string.
 				preformatBuffer = append(preformatBuffer, fmt.Sprintf("%v", elem))
 			}
 			continue
@@ -258,7 +486,7 @@ func renderDocument(doc Document, docView *fyne.Container) {
 			if h.Level() == gemtext.HeadingLevels.SubHeading() {
 				level = widget.RichTextStyleSubHeading
 			} else if h.Level() == gemtext.HeadingLevels.SubSubHeading() {
-				level = widget.RichTextStyleStrong // Fyne lacks a specific H3, Strong/Bold is good
+				level = widget.RichTextStyleStrong
 			}
 			
 			rt := widget.NewRichText(&widget.TextSegment{
@@ -287,7 +515,6 @@ func renderDocument(doc Document, docView *fyne.Container) {
 			q := elem.(gemtext.Quote)
 			label := widget.NewLabel(q.Text())
 			label.TextStyle = fyne.TextStyle{Italic: true}
-			// Add a simple visual indent
 			padded := container.New(
 				layout.NewPaddedLayout(),
 				label,
@@ -296,7 +523,6 @@ func renderDocument(doc Document, docView *fyne.Container) {
 			
 		} else if elem.Type() == gemtext.ElementTypes.Text() {
 			t := elem.(gemtext.Text)
-			// Empty text lines in Gemtext act as vertical spacing
 			if t.Text() == "" {
 				docView.Add(widget.NewLabel(""))
 			} else {
@@ -313,7 +539,6 @@ func renderDocument(doc Document, docView *fyne.Container) {
 		}
 	}
 	
-	// If the document ends while still in a preformat block (malformed)
 	if inPreformat {
 		flushPreformat()
 	}
