@@ -97,20 +97,9 @@ func fetchDocument(app fyne.App, url string, updateProgress func(string)) (Docum
 	}
 	logrus.Debugf("Client I2P destination is: %s.b32.i2p", keys.Addr().Base32())
 
-	// Load or Generate persistent TLS Identity
+	// Load persistent TLS Identity
 	tlsCertStr := app.Preferences().String("clientTLSCert")
 	tlsKeyStr := app.Preferences().String("clientTLSKey")
-	if tlsCertStr == "" || tlsKeyStr == "" {
-		logrus.Debug("Generating new persistent TLS identity...")
-		certPEM, keyPEM, err := GenerateSelfSignedCert()
-		if err != nil {
-			return Document{}, fmt.Errorf("failed to generate TLS identity: %w", err)
-		}
-		tlsCertStr = string(certPEM)
-		tlsKeyStr = string(keyPEM)
-		app.Preferences().SetString("clientTLSCert", tlsCertStr)
-		app.Preferences().SetString("clientTLSKey", tlsKeyStr)
-	}
 
 	updateProgress("Building I2P tunnels (this can take several minutes)...")
 	logrus.Debug("Creating I2P stream session...")
@@ -234,6 +223,26 @@ func main() {
 	logger.SetLevel(logrus.DebugLevel)
 
 	// Load settings
+	if !myApp.Preferences().Bool("settings_initialized") {
+		// Populate all default keys in the configuration file on first launch
+		myApp.Preferences().SetString("samAddr", DefaultSamAddr)
+		myApp.Preferences().SetFloat("fontSize", DefaultFontSize)
+		myApp.Preferences().SetBool("settings_initialized", true)
+	}
+
+	// Always ensure TLS cert exists (generate if missing)
+	tlsCertStr := myApp.Preferences().String("clientTLSCert")
+	tlsKeyStr := myApp.Preferences().String("clientTLSKey")
+	if tlsCertStr == "" || tlsKeyStr == "" {
+		logger.Debug("Generating new persistent TLS identity...")
+		certPEM, keyPEM, err := GenerateSelfSignedCert()
+		if err != nil {
+			logger.Fatalf("Failed to generate TLS identity: %v", err)
+		}
+		myApp.Preferences().SetString("clientTLSCert", string(certPEM))
+		myApp.Preferences().SetString("clientTLSKey", string(keyPEM))
+	}
+
 	activeSamAddr = myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr)
 	fontSize := myApp.Preferences().FloatWithFallback("fontSize", DefaultFontSize)
 	myApp.Settings().SetTheme(&customTheme{Theme: theme.DefaultTheme(), fontSize: float32(fontSize)})
