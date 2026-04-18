@@ -1,6 +1,6 @@
-module hello-fyne
+module mipzda
 
-go 1.25.0
+go 1.26.1
 
 require fyne.io/fyne/v2 v2.5.3
 

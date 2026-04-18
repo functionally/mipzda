@@ -7,7 +7,7 @@ import (
 
 func main() {
 	myApp := app.New()
-	myWindow := myApp.NewWindow("Hello Fyne")
+	myWindow := myApp.NewWindow("Mipzda")
 
 	myWindow.SetContent(widget.NewLabel("Hello World!"))
 	myWindow.ShowAndRun()
