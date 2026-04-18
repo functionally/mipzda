@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -51,7 +52,7 @@ func checkPort(addr string) bool {
 	return true
 }
 
-func fetchDocument(url string, updateProgress func(string)) (Document, error) {
+func fetchDocument(app fyne.App, url string, updateProgress func(string)) (Document, error) {
 	logrus.Debugf("fetchDocument called for URL: %s", url)
 
 	if !strings.HasPrefix(url, "gemini://") {
@@ -70,14 +71,46 @@ func fetchDocument(url string, updateProgress func(string)) (Document, error) {
 
 	sam.Config.SamHost, sam.Config.SamPort, _ = net.SplitHostPort(activeSamAddr)
 
-	updateProgress("Generating transient I2P destination...")
-	logrus.Debug("Generating transient I2P keys...")
-	keys, err := sam.NewKeys()
-	if err != nil {
-		logrus.Errorf("Failed to generate transient I2P keys: %v", err)
-		return Document{}, fmt.Errorf("failed to generate transient I2P keys: %w", err)
+	updateProgress("Loading persistent I2P destination...")
+	
+	var keys i2pkeys.I2PKeys
+	i2pKeysStr := app.Preferences().String("clientI2PKeys")
+	if i2pKeysStr == "" {
+		logrus.Debug("Generating new persistent I2P client keys...")
+		keys, err = sam.NewKeys()
+		if err != nil {
+			logrus.Errorf("Failed to generate I2P keys: %v", err)
+			return Document{}, fmt.Errorf("failed to generate I2P keys: %w", err)
+		}
+		
+		var buf bytes.Buffer
+		if err := i2pkeys.StoreKeysIncompat(keys, &buf); err != nil {
+			return Document{}, fmt.Errorf("failed to serialize I2P keys: %w", err)
+		}
+		app.Preferences().SetString("clientI2PKeys", buf.String())
+	} else {
+		logrus.Debug("Loading existing I2P client keys...")
+		keys, err = i2pkeys.LoadKeysIncompat(strings.NewReader(i2pKeysStr))
+		if err != nil {
+			return Document{}, fmt.Errorf("failed to parse saved I2P keys: %w", err)
+		}
 	}
-	logrus.Debugf("Transient I2P destination created: %s.b32.i2p", keys.Addr().Base32())
+	logrus.Debugf("Client I2P destination is: %s.b32.i2p", keys.Addr().Base32())
+
+	// Load or Generate persistent TLS Identity
+	tlsCertStr := app.Preferences().String("clientTLSCert")
+	tlsKeyStr := app.Preferences().String("clientTLSKey")
+	if tlsCertStr == "" || tlsKeyStr == "" {
+		logrus.Debug("Generating new persistent TLS identity...")
+		certPEM, keyPEM, err := GenerateSelfSignedCert()
+		if err != nil {
+			return Document{}, fmt.Errorf("failed to generate TLS identity: %w", err)
+		}
+		tlsCertStr = string(certPEM)
+		tlsKeyStr = string(keyPEM)
+		app.Preferences().SetString("clientTLSCert", tlsCertStr)
+		app.Preferences().SetString("clientTLSKey", tlsKeyStr)
+	}
 
 	updateProgress("Building I2P tunnels (this can take several minutes)...")
 	logrus.Debug("Creating I2P stream session...")
@@ -112,7 +145,8 @@ func fetchDocument(url string, updateProgress func(string)) (Document, error) {
 	}
 
 	logrus.Debugf("Initiating Gemini protocol fetch for %s...", url)
-	resp, err := client.Fetch(url)
+	// Authenticate the Gemini request using our persistent Client Certificate
+	resp, err := client.FetchWithCert(url, []byte(tlsCertStr), []byte(tlsKeyStr))
 	if err != nil {
 		logrus.Errorf("Gemini Fetch failed: %v", err)
 		if strings.Contains(err.Error(), "CANT_REACH_PEER") || strings.Contains(err.Error(), "Can not reach peer") {
@@ -363,7 +397,7 @@ func main() {
 		}
 
 		go func() {
-			doc, err := fetchDocument(url, progressCallback)
+			doc, err := fetchDocument(myApp, url, progressCallback)
 			if err != nil {
 				docView.Objects = nil
 				errLabel := widget.NewLabel(fmt.Sprintf("Error fetching document:\n%v", err))

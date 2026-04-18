@@ -6,6 +6,7 @@ require (
 	git.sr.ht/~adnano/go-gemini v0.2.6
 	github.com/go-i2p/i2pkeys v0.0.0-20241108200332-e4f5ccdff8c4
 	github.com/go-i2p/sam3 v0.33.92
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

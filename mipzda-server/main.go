@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"flag"
 	"fmt"
 	"log"
 	"mime"
@@ -15,7 +17,17 @@ import (
 	"git.sr.ht/~adnano/go-gemini"
 	"github.com/go-i2p/i2pkeys"
 	"github.com/go-i2p/sam3"
+	"gopkg.in/yaml.v3"
 )
+
+type Config struct {
+	SamAddr    string `yaml:"sam_addr"`
+	TunnelName string `yaml:"tunnel_name"`
+	StaticDir  string `yaml:"static_dir"`
+	I2PKeys    string `yaml:"i2p_keys"`
+	TLSCert    string `yaml:"tls_cert"`
+	TLSKey     string `yaml:"tls_key"`
+}
 
 func init() {
 	// Ensure the system knows about gemtext extensions
@@ -24,40 +36,92 @@ func init() {
 }
 
 func main() {
-	// 1. Setup TLS for Gemini
-	cert, err := GenerateSelfSignedCert()
-	if err != nil {
-		log.Fatalf("Failed to generate TLS cert: %v", err)
+	configPath := flag.String("config", "mipzda-server.yaml", "Path to the configuration file")
+	flag.Parse()
+
+	var cfg Config
+
+	// 1. Read existing config if present
+	if data, err := os.ReadFile(*configPath); err == nil {
+		if err := yaml.Unmarshal(data, &cfg); err != nil {
+			log.Fatalf("Failed to parse config file: %v", err)
+		}
+		log.Printf("Loaded configuration from %s", *configPath)
 	}
 
-	// 2. Connect to I2P SAM
-	samAddr := "192.168.1.11:7656"
-	sam, err := sam3.NewSAM(samAddr)
+	if cfg.SamAddr == "" {
+		cfg.SamAddr = "192.168.1.11:7656"
+	}
+	if cfg.TunnelName == "" {
+		cfg.TunnelName = "mipzda-server"
+	}
+	if cfg.StaticDir == "" {
+		cfg.StaticDir = "tmp"
+	}
+
+	needsSave := false
+
+	// 2. Generate TLS Certs if missing
+	if cfg.TLSCert == "" || cfg.TLSKey == "" {
+		log.Printf("No TLS certificate found in config, generating new self-signed cert...")
+		certPEM, keyPEM, err := GenerateSelfSignedCert()
+		if err != nil {
+			log.Fatalf("Failed to generate TLS cert: %v", err)
+		}
+		cfg.TLSCert = string(certPEM)
+		cfg.TLSKey = string(keyPEM)
+		needsSave = true
+	}
+
+	cert, err := tls.X509KeyPair([]byte(cfg.TLSCert), []byte(cfg.TLSKey))
 	if err != nil {
-		log.Fatalf("Failed to connect to I2P SAM at %s: %v (Is I2P running?)", samAddr, err)
+		log.Fatalf("Failed to load TLS keys: %v", err)
+	}
+
+	// 3. Connect to I2P SAM
+	sam, err := sam3.NewSAM(cfg.SamAddr)
+	if err != nil {
+		log.Fatalf("Failed to connect to I2P SAM at %s: %v (Is I2P running?)", cfg.SamAddr, err)
 	}
 	defer sam.Close()
-	
+
 	// FIX for sam3 bug: Explicitly update the internal config so AcceptI2P 
 	// connects to the right router instead of defaulting to 127.0.0.1.
-	// We cannot use SetSAMAddress because it hardcodes an overwrite to 127.0.0.1.
-	sam.Config.SamHost = "192.168.1.11"
-	sam.Config.SamPort = "7656"
+	samHost, samPort, _ := net.SplitHostPort(cfg.SamAddr)
+	sam.Config.SamHost = samHost
+	sam.Config.SamPort = samPort
 
-	keyFile := "mipzda-server.keys"
-	keys, err := i2pkeys.LoadKeys(keyFile)
-	if err != nil {
-		log.Printf("No existing keys found in %s, generating new transient keys...", keyFile)
+	// 4. Generate/Load I2P Keys
+	var keys i2pkeys.I2PKeys
+	if cfg.I2PKeys == "" {
+		log.Printf("No I2P keys found in config, generating new keys...")
 		keys, err = sam.NewKeys()
 		if err != nil {
 			log.Fatalf("Failed to generate I2P keys: %v", err)
 		}
-		if err := i2pkeys.StoreKeys(keys, keyFile); err != nil {
-			log.Fatalf("Failed to persist new I2P keys to %s: %v", keyFile, err)
+		var buf bytes.Buffer
+		if err := i2pkeys.StoreKeysIncompat(keys, &buf); err != nil {
+			log.Fatalf("Failed to serialize I2P keys: %v", err)
 		}
-		log.Printf("Successfully saved new I2P destination keys to %s", keyFile)
+		cfg.I2PKeys = buf.String()
+		needsSave = true
 	} else {
-		log.Printf("Loaded existing I2P destination keys from %s", keyFile)
+		keys, err = i2pkeys.LoadKeysIncompat(strings.NewReader(cfg.I2PKeys))
+		if err != nil {
+			log.Fatalf("Failed to parse I2P keys from config: %v", err)
+		}
+	}
+
+	// 5. Save config if it was updated
+	if needsSave {
+		data, err := yaml.Marshal(&cfg)
+		if err != nil {
+			log.Fatalf("Failed to marshal config: %v", err)
+		}
+		if err := os.WriteFile(*configPath, data, 0600); err != nil {
+			log.Fatalf("Failed to write config file to %s: %v", *configPath, err)
+		}
+		log.Printf("Saved updated configuration to %s", *configPath)
 	}
 
 	dest := keys.Addr().Base32()
@@ -69,7 +133,7 @@ func main() {
 	fmt.Printf("I2P Destination: %s\n", dest)
 	fmt.Printf("Wait 2-5 minutes for I2P tunnels to build...\n")
 
-	stream, err := sam.NewStreamSession("mipzda-server", keys, sam3.Options_Default)
+	stream, err := sam.NewStreamSession(cfg.TunnelName, keys, sam3.Options_Default)
 	if err != nil {
 		log.Fatalf("Failed to create I2P stream session: %v", err)
 	}
@@ -94,7 +158,7 @@ func main() {
 			path = "/index.gmi"
 		}
 
-		fullPath := filepath.Join("tmp", path)
+		fullPath := filepath.Join(cfg.StaticDir, path)
 
 		// Check if file exists
 		info, err := os.Stat(fullPath)
@@ -143,7 +207,6 @@ func main() {
 		log.Fatalf("Server error: %v", err)
 	}
 }
-
 // SafeListener wraps a net.Listener and recovers from panics in its Accept method.
 // This is necessary to work around a known bug in go-i2p/sam3 where AcceptI2P panics
 // if it fails to open a new socket to the SAM bridge.
