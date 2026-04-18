@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"git.sr.ht/~adnano/go-gemini"
+	"github.com/go-i2p/i2pkeys"
 	"github.com/go-i2p/sam3"
 )
 
@@ -43,9 +44,20 @@ func main() {
 	sam.Config.SamHost = "192.168.1.11"
 	sam.Config.SamPort = "7656"
 
-	keys, err := sam.NewKeys()
+	keyFile := "mipzda-server.keys"
+	keys, err := i2pkeys.LoadKeys(keyFile)
 	if err != nil {
-		log.Fatalf("Failed to generate I2P keys: %v", err)
+		log.Printf("No existing keys found in %s, generating new transient keys...", keyFile)
+		keys, err = sam.NewKeys()
+		if err != nil {
+			log.Fatalf("Failed to generate I2P keys: %v", err)
+		}
+		if err := i2pkeys.StoreKeys(keys, keyFile); err != nil {
+			log.Fatalf("Failed to persist new I2P keys to %s: %v", keyFile, err)
+		}
+		log.Printf("Successfully saved new I2P destination keys to %s", keyFile)
+	} else {
+		log.Printf("Loaded existing I2P destination keys from %s", keyFile)
 	}
 
 	dest := keys.Addr().Base32()
