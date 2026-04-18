@@ -23,7 +23,6 @@ import (
 )
 
 var activeSamAddr string
-var isI2PReady bool
 
 func checkPort(addr string) bool {
 	conn, err := net.DialTimeout("tcp", addr, 1*time.Second)
@@ -34,62 +33,14 @@ func checkPort(addr string) bool {
 	return true
 }
 
-func monitorI2PNetwork() {
-	testAddr := "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p"
-
-	for {
-		if isI2PReady {
-			time.Sleep(30 * time.Second)
-		} else {
-			time.Sleep(10 * time.Second)
-		}
-
-		sam, err := sam3.NewSAM(activeSamAddr)
-		if err != nil {
-			continue
-		}
-
-		sam.Config.SamHost, sam.Config.SamPort, _ = net.SplitHostPort(activeSamAddr)
-
-		keys, err := sam.NewKeys()
-		if err != nil {
-			sam.Close()
-			continue
-		}
-
-		sessionID := fmt.Sprintf("mipzda-ping-%d", time.Now().UnixNano())
-		stream, err := sam.NewStreamSession(sessionID, keys, sam3.Options_Default)
-		if err != nil {
-			sam.Close()
-			continue
-		}
-
-		conn, err := stream.DialI2P(i2pkeys.I2PAddr(testAddr))
-		if err == nil {
-			conn.Close()
-			if !isI2PReady {
-				logrus.Infof("I2P network is now READY! Successfully routed to %s", testAddr)
-				isI2PReady = true
-			}
-		} else {
-			if isI2PReady {
-				logrus.Warnf("I2P network connection lost. Failed to route to %s", testAddr)
-				isI2PReady = false
-			}
-		}
-
-		stream.Close()
-		sam.Close()
-	}
-}
-
-func fetchDocument(url string) (Document, error) {
+func fetchDocument(url string, updateProgress func(string)) (Document, error) {
 	logrus.Debugf("fetchDocument called for URL: %s", url)
 
 	if !strings.HasPrefix(url, "gemini://") {
 		url = "gemini://" + url
 	}
 
+	updateProgress("Connecting to local I2P router...")
 	logrus.Debugf("Attempting to connect to active SAM bridge at %s", activeSamAddr)
 	sam, err := sam3.NewSAM(activeSamAddr)
 	if err != nil {
@@ -101,6 +52,7 @@ func fetchDocument(url string) (Document, error) {
 
 	sam.Config.SamHost, sam.Config.SamPort, _ = net.SplitHostPort(activeSamAddr)
 
+	updateProgress("Generating transient I2P destination...")
 	logrus.Debug("Generating transient I2P keys...")
 	keys, err := sam.NewKeys()
 	if err != nil {
@@ -109,6 +61,7 @@ func fetchDocument(url string) (Document, error) {
 	}
 	logrus.Debugf("Transient I2P destination created: %s.b32.i2p", keys.Addr().Base32())
 
+	updateProgress("Building I2P tunnels (this can take several minutes)...")
 	logrus.Debug("Creating I2P stream session...")
 	sessionID := fmt.Sprintf("mipzda-client-%d", time.Now().UnixNano())
 	stream, err := sam.NewStreamSession(sessionID, keys, sam3.Options_Default)
@@ -118,6 +71,7 @@ func fetchDocument(url string) (Document, error) {
 	}
 	defer stream.Close()
 	logrus.Info("I2P stream session created successfully.")
+	updateProgress("I2P session ready. Dialing destination...")
 
 	client := &gemini.Client{
 		Proxy: func(dialer *net.Dialer, addr string) (net.Conn, error) {
@@ -132,6 +86,7 @@ func fetchDocument(url string) (Document, error) {
 				logrus.Errorf("stream.DialI2P failed for %s: %v", host, err)
 			} else {
 				logrus.Infof("Successfully established I2P TCP-like stream to %s", host)
+				updateProgress("Stream established. Performing TLS handshake...")
 			}
 			return conn, err
 		},
@@ -149,6 +104,7 @@ func fetchDocument(url string) (Document, error) {
 	}
 	defer resp.Body.Close()
 	logrus.Infof("Gemini fetch succeeded with status %d", resp.Status)
+	updateProgress("Headers received. Downloading content...")
 
 	if resp.Status != 20 {
 		return Document{}, fmt.Errorf("server returned error status: %d %s", resp.Status, resp.Meta)
@@ -161,6 +117,7 @@ func fetchDocument(url string) (Document, error) {
 	}
 
 	logrus.Debug("Parsing Gemtext response...")
+	updateProgress("Parsing document...")
 	return ParseGemtext(string(body)), nil
 }
 
@@ -265,9 +222,6 @@ func main() {
 			}
 		}()
 	}
-
-	// Start background network readiness monitor
-	go monitorI2PNetwork()
 
 	myApp := app.New()
 	myWindow := myApp.NewWindow("Mipzda - I2P Gemini Portal")
@@ -386,8 +340,12 @@ func main() {
 		docView.Add(loadingLabel)
 		docView.Refresh()
 
+		progressCallback := func(msg string) {
+			loadingLabel.SetText(fmt.Sprintf("Loading %s over I2P...\nStatus: %s", url, msg))
+		}
+
 		go func() {
-			doc, err := fetchDocument(url)
+			doc, err := fetchDocument(url, progressCallback)
 			if err != nil {
 				docView.Objects = nil
 				errLabel := widget.NewLabel(fmt.Sprintf("Error fetching document:\n%v", err))
