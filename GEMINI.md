@@ -26,9 +26,10 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
   - **TODO:** Text selection spanning multiple formatted widgets (RichText, Labels) is not currently supported natively by Fyne (even up to v2.7.3). We need to implement a workaround (e.g., a "Copy Document" button, or an alternative selectable text view) before final release.
 
 ### Phase 2: I2P SAM Integration
-- [ ] Research and integrate a pure Go I2P SAM v3 client library.
-- [ ] Create a connection manager that connects to the local I2P SAM bridge.
-- [ ] Implement a custom Go `net.Dialer` or equivalent interface that routes traffic through the SAM bridge to destination `b32.i2p` addresses.
+- [x] Research and integrate a pure Go I2P SAM v3 client library.
+- [x] Create a connection manager that connects to the local I2P SAM bridge.
+- [x] Implement a custom Go `net.Dialer` or equivalent interface that routes traffic through the SAM bridge to destination `b32.i2p` addresses.
+  - **TODO:** The embedded `go-sam-bridge` implementation inside the client is currently unstable (exhibiting duplicate session EOF drops or failing to route). We need to debug the embedded router initialization so the client can run entirely standalone without an external `i2pd` dependency before final release.
 
 ### Phase 3: Gemini Protocol over I2P
 - [ ] Implement the Gemini protocol client (URL parsing, `gemini://` scheme handling, request formatting).
