@@ -12,7 +12,9 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/go-i2p/go-sam-bridge/lib/embedding"
 	"github.com/go-i2p/i2pkeys"
@@ -22,6 +24,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const DefaultSamAddr = "127.0.0.1:7656"
 var activeSamAddr string
 
 func checkPort(addr string) bool {
@@ -175,32 +178,31 @@ func sortTree(node *TagNode) {
 }
 
 func main() {
+	myApp := app.NewWithID("io.i2p.portal")
+
 	// Enable verbose debugging
 	logger := logrus.New()
 	logger.SetLevel(logrus.DebugLevel)
 
-	externalAddr := "192.168.1.11:7656"
-	localAddr := "127.0.0.1:7656"
-	var tcpListener net.Listener
+	// Load settings
+	activeSamAddr = myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr)
 
-	if checkPort(externalAddr) {
-		activeSamAddr = externalAddr
-		logger.Infof("Found external I2P router at %s", activeSamAddr)
-	} else if checkPort(localAddr) {
-		activeSamAddr = localAddr
-		logger.Infof("Found local I2P router at %s", activeSamAddr)
+	var tcpListener net.Listener
+	var bridge *embedding.Bridge
+
+	if checkPort(activeSamAddr) {
+		logger.Infof("Found running I2P router at %s. Skipping embedded router.", activeSamAddr)
 	} else {
-		logger.Info("No running I2P router found. Starting embedded router...")
-		activeSamAddr = localAddr
+		logger.Infof("No running I2P router found at %s. Starting embedded router...", activeSamAddr)
 
 		var err error
-		tcpListener, err = net.Listen("tcp", localAddr)
+		tcpListener, err = net.Listen("tcp", activeSamAddr)
 		if err != nil {
-			logger.Fatalf("Failed to bind local port for embedded router: %v", err)
+			logger.Fatalf("Failed to bind local port for embedded router at %s: %v", activeSamAddr, err)
 		}
 
-		bridge, err := embedding.New(
-			embedding.WithListenAddr(localAddr),
+		bridge, err = embedding.New(
+			embedding.WithListenAddr(activeSamAddr),
 			embedding.WithListener(tcpListener),
 			embedding.WithLogger(logger),
 		)
@@ -223,7 +225,6 @@ func main() {
 		}()
 	}
 
-	myApp := app.New()
 	myWindow := myApp.NewWindow("Mipzda - I2P Gemini Portal")
 	myWindow.Resize(fyne.NewSize(800, 600))
 
@@ -332,7 +333,7 @@ func main() {
 		if url == "" {
 			return
 		}
-		
+
 		docView.Objects = nil
 		loadingLabel := widget.NewLabel(fmt.Sprintf("Loading %s over I2P...", url))
 		loadingLabel.TextStyle = fyne.TextStyle{Italic: true}
@@ -359,8 +360,25 @@ func main() {
 		}()
 	})
 
-	topBar := container.NewBorder(nil, nil, nil, goBtn, addressEntry)
+	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {
+		addrEntry := widget.NewEntry()
+		addrEntry.SetText(myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr))
 
+		items := []*widget.FormItem{
+			widget.NewFormItem("SAM Bridge Address", addrEntry),
+		}
+
+		dialog.ShowForm("Settings", "Save", "Cancel", items, func(saved bool) {
+			if saved {
+				newAddr := strings.TrimSpace(addrEntry.Text)
+				myApp.Preferences().SetString("samAddr", newAddr)
+				activeSamAddr = newAddr
+				dialog.ShowInformation("Settings Saved", "SAM address updated.\n\nRestart the app if you need the embedded router to bind to the new address.", myWindow)
+			}
+		}, myWindow)
+	})
+
+	topBar := container.NewBorder(nil, nil, nil, container.NewHBox(goBtn, settingsBtn), addressEntry)
 	left := container.NewBorder(searchEntry, nil, nil, nil, tree)
 	splitRight := container.NewHSplit(docList, docScroll)
 	splitRight.SetOffset(0.3)
