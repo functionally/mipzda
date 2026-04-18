@@ -12,7 +12,8 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
 - **UI Framework:** Fyne (Cross-platform support for Linux and Android).
 - **Network Layer:** I2P SAM API (likely `github.com/eyedeekay/sam3` or similar pure Go SAMv3 library).
 - **Zero-Configuration:** The app must dial `b32.i2p` addresses directly via the SAM bridge (default `127.0.0.1:7656`) without requiring external hidden service tunnel configuration.
-- **Protocol:** Gemini protocol (requires handling TLS over the I2P SAM stream, as Gemini mandates TLS).
+- **Protocol & Transport:** The client will support transport protocols (like `gemini://` and eventually `ipfs://`) to fetch data, but **content rendering and processing will be strictly driven by MIME types** (e.g., `text/gemini`, `application/rss+xml`, `text/plain`). 
+- **Feed Architecture:** Avoid pseudo-protocols like `rss://` or `feed://`. Instead, the client will inspect the MIME type returned by the server (e.g., via the Gemini header). If an RSS/Atom MIME type is detected, the payload will be routed through an internal "Feed Converter" that transforms the XML into standard Gemtext before passing it to the AST parser for UI rendering.
 - **Dependency Management:** When selecting third-party libraries, strongly prefer libraries listed in [pkg.go.dev](https://pkg.go.dev/) that are recently maintained, have a healthy ecosystem, and are demonstrably popular (e.g., strong module adoption).
 
 ## Implementation Checklist

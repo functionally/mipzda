@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log"
+	"mime"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,12 @@ import (
 	"git.sr.ht/~adnano/go-gemini"
 	"github.com/go-i2p/sam3"
 )
+
+func init() {
+	// Ensure the system knows about gemtext extensions
+	mime.AddExtensionType(".gmi", "text/gemini")
+	mime.AddExtensionType(".gemini", "text/gemini")
+}
 
 func main() {
 	// 1. Setup TLS for Gemini
@@ -90,7 +97,16 @@ func main() {
 			return
 		}
 
-		// Write content (defaults to text/gemini)
+		// Determine the correct MIME type
+		ext := filepath.Ext(fullPath)
+		mimeType := mime.TypeByExtension(ext)
+		if mimeType == "" {
+			// Fallback if the extension isn't mapped
+			mimeType = "application/octet-stream"
+		}
+
+		// Set the media type in the Gemini response header (defaults to text/gemini if unset)
+		w.SetMediaType(mimeType)
 		w.Write(content)
 	})
 

@@ -55,7 +55,7 @@ func fetchDocument(url string, updateProgress func(string)) (Document, error) {
 	logrus.Debugf("fetchDocument called for URL: %s", url)
 
 	if !strings.HasPrefix(url, "gemini://") {
-		url = "gemini://" + url
+		return Document{}, fmt.Errorf("invalid URL: scheme 'gemini://' is required")
 	}
 
 	updateProgress("Connecting to local I2P router...")
@@ -343,7 +343,7 @@ func main() {
 	searchEntry.SetPlaceHolder("Search tags...")
 
 	addressEntry := widget.NewEntry()
-	addressEntry.SetPlaceHolder("Enter .b32.i2p address...")
+	addressEntry.SetPlaceHolder("Enter gemini:// address (required)...")
 	
 	goBtn := widget.NewButton("Go", func() {
 		url := addressEntry.Text
