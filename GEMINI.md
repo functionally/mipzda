@@ -13,6 +13,7 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
 - **Network Layer:** I2P SAM API (likely `github.com/eyedeekay/sam3` or similar pure Go SAMv3 library).
 - **Zero-Configuration:** The app must dial `b32.i2p` addresses directly via the SAM bridge (default `127.0.0.1:7656`) without requiring external hidden service tunnel configuration.
 - **Protocol:** Gemini protocol (requires handling TLS over the I2P SAM stream, as Gemini mandates TLS).
+- **Dependency Management:** When selecting third-party libraries, strongly prefer libraries listed in [pkg.go.dev](https://pkg.go.dev/) that are recently maintained, have a healthy ecosystem, and are demonstrably popular (e.g., strong module adoption).
 
 ## Implementation Checklist
 
@@ -20,8 +21,9 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
 - [x] Initialize Go project and Fyne dependencies (`hello-fyne`).
 - [x] Configure build and deployment pipelines for Linux desktop and Android emulator.
 - [ ] Design the basic browser UI (Address bar, Go button, Content area, Scroll container).
-- [ ] Implement a basic Gemtext (`text/gemini`) parser in Go.
-- [ ] Create a Fyne renderer/widget to beautifully display parsed Gemtext (Headers, links, lists, blockquotes, preformatted text).
+- [x] Implement a basic Gemtext (`text/gemini`) parser in Go (using `github.com/mcecode/gemtext-parser`).
+- [x] Create a Fyne renderer/widget to beautifully display parsed Gemtext (Headers, links, lists, blockquotes, preformatted text).
+  - **TODO:** Text selection spanning multiple formatted widgets (RichText, Labels) is not currently supported natively by Fyne (even up to v2.7.3). We need to implement a workaround (e.g., a "Copy Document" button, or an alternative selectable text view) before final release.
 
 ### Phase 2: I2P SAM Integration
 - [ ] Research and integrate a pure Go I2P SAM v3 client library.
