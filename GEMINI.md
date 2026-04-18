@@ -21,7 +21,7 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
 ### Phase 1: Foundation and UI Skeleton
 - [x] Initialize Go project and Fyne dependencies (`hello-fyne`).
 - [x] Configure build and deployment pipelines for Linux desktop and Android emulator.
-- [ ] Design the basic browser UI (Address bar, Go button, Content area, Scroll container).
+- [x] Design the basic browser UI (Address bar, Go button, Content area, Scroll container).
 - [x] Implement a basic Gemtext (`text/gemini`) parser in Go (using `github.com/mcecode/gemtext-parser`).
 - [x] Create a Fyne renderer/widget to beautifully display parsed Gemtext (Headers, links, lists, blockquotes, preformatted text).
   - **TODO:** Text selection spanning multiple formatted widgets (RichText, Labels) is not currently supported natively by Fyne (even up to v2.7.3). We need to implement a workaround (e.g., a "Copy Document" button, or an alternative selectable text view) before final release.
@@ -33,9 +33,9 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
   - **TODO:** The embedded `go-sam-bridge` implementation inside the client is currently unstable (exhibiting duplicate session EOF drops or failing to route). We need to debug the embedded router initialization so the client can run entirely standalone without an external `i2pd` dependency before final release.
 
 ### Phase 3: Gemini Protocol over I2P
-- [ ] Implement the Gemini protocol client (URL parsing, `gemini://` scheme handling, request formatting).
-- [ ] Implement TLS over the I2P SAM connection (Gemini requires TLS; consider TOFU - Trust On First Use - implementation for self-signed certificates over I2P).
-- [ ] Connect the Gemini client to the UI, allowing a user to type a `b32.i2p` Gemini URL and view the fetched Gemtext.
+- [x] Implement the Gemini protocol client (URL parsing, `gemini://` scheme handling, request formatting).
+- [x] Implement TLS over the I2P SAM connection (Gemini requires TLS; consider TOFU - Trust On First Use - implementation for self-signed certificates over I2P).
+- [x] Connect the Gemini client to the UI, allowing a user to type a `b32.i2p` Gemini URL and view the fetched Gemtext.
 
 ### Phase 4: Platform Testing & Polish
 - [ ] Verify functionality, UI responsiveness, and Gemtext rendering on Linux.
