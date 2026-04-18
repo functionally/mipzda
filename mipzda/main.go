@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,21 @@ import (
 )
 
 const DefaultSamAddr = "127.0.0.1:7656"
+const DefaultFontSize float64 = 14.0
+
 var activeSamAddr string
+
+type customTheme struct {
+	fyne.Theme
+	fontSize float32
+}
+
+func (c *customTheme) Size(name fyne.ThemeSizeName) float32 {
+	if name == theme.SizeNameText {
+		return c.fontSize
+	}
+	return theme.DefaultTheme().Size(name)
+}
 
 func checkPort(addr string) bool {
 	conn, err := net.DialTimeout("tcp", addr, 1*time.Second)
@@ -186,6 +201,8 @@ func main() {
 
 	// Load settings
 	activeSamAddr = myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr)
+	fontSize := myApp.Preferences().FloatWithFallback("fontSize", DefaultFontSize)
+	myApp.Settings().SetTheme(&customTheme{Theme: theme.DefaultTheme(), fontSize: float32(fontSize)})
 
 	var tcpListener net.Listener
 	var bridge *embedding.Bridge
@@ -363,17 +380,29 @@ func main() {
 	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {
 		addrEntry := widget.NewEntry()
 		addrEntry.SetText(myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr))
+		
+		fontEntry := widget.NewEntry()
+		fontEntry.SetText(fmt.Sprintf("%.1f", myApp.Preferences().FloatWithFallback("fontSize", DefaultFontSize)))
 
 		items := []*widget.FormItem{
 			widget.NewFormItem("SAM Bridge Address", addrEntry),
+			widget.NewFormItem("Font Size", fontEntry),
 		}
 
 		dialog.ShowForm("Settings", "Save", "Cancel", items, func(saved bool) {
 			if saved {
+				// Address
 				newAddr := strings.TrimSpace(addrEntry.Text)
 				myApp.Preferences().SetString("samAddr", newAddr)
 				activeSamAddr = newAddr
-				dialog.ShowInformation("Settings Saved", "SAM address updated.\n\nRestart the app if you need the embedded router to bind to the new address.", myWindow)
+				
+				// Font
+				if fs, err := strconv.ParseFloat(fontEntry.Text, 64); err == nil && fs > 5 && fs < 100 {
+					myApp.Preferences().SetFloat("fontSize", fs)
+					myApp.Settings().SetTheme(&customTheme{Theme: theme.DefaultTheme(), fontSize: float32(fs)})
+				}
+
+				dialog.ShowInformation("Settings Saved", "Preferences updated.\n\nRestart the app if you need the embedded router to bind to the new SAM address.", myWindow)
 			}
 		}, myWindow)
 	})
