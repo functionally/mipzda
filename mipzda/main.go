@@ -387,7 +387,13 @@ func main() {
 
 	addressEntry := widget.NewEntry()
 	addressEntry.SetPlaceHolder("Enter gemini:// address (required)...")
-	
+
+	// Status Bar
+	statusLabel := widget.NewLabel("Ready")
+	statusLabel.TextStyle = fyne.TextStyle{Italic: true}
+	statusLabel.Wrapping = fyne.TextWrapWord
+	statusBar := container.NewVBox(widget.NewSeparator(), statusLabel)
+
 	goBtn := widget.NewButton("Go", func() {
 		url := addressEntry.Text
 		if url == "" {
@@ -395,19 +401,18 @@ func main() {
 		}
 
 		docView.Objects = nil
-		loadingLabel := widget.NewLabel(fmt.Sprintf("Loading %s over I2P...", url))
-		loadingLabel.TextStyle = fyne.TextStyle{Italic: true}
-		loadingLabel.Wrapping = fyne.TextWrapWord
-		docView.Add(loadingLabel)
 		docView.Refresh()
+		statusLabel.SetText(fmt.Sprintf("Loading %s...", url))
 
 		progressCallback := func(msg string) {
-			loadingLabel.SetText(fmt.Sprintf("Loading %s over I2P...\nStatus: %s", url, msg))
+			statusLabel.SetText(msg)
+			logrus.Info("Status: " + msg) // Ensure status is explicitly logged
 		}
 
 		go func() {
 			doc, err := fetchDocument(myApp, url, progressCallback)
 			if err != nil {
+				statusLabel.SetText("Error fetching document.")
 				docView.Objects = nil
 				errLabel := widget.NewLabel(fmt.Sprintf("Error fetching document:\n%v", err))
 				errLabel.TextStyle = fyne.TextStyle{Bold: true}
@@ -416,12 +421,12 @@ func main() {
 				docView.Refresh()
 				return
 			}
+			statusLabel.SetText(fmt.Sprintf("Loaded %s", url))
 			renderDocument(doc, docView)
 		}()
 	})
 
-	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {
-		addrEntry := widget.NewEntry()
+	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {		addrEntry := widget.NewEntry()
 		addrEntry.SetText(myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr))
 		
 		fontEntry := widget.NewEntry()
@@ -454,7 +459,9 @@ func main() {
 	left := container.NewBorder(searchEntry, nil, nil, nil, tree)
 	splitRight := container.NewHSplit(docList, docScroll)
 	splitRight.SetOffset(0.3)
-	right := container.NewBorder(topBar, nil, nil, nil, splitRight)
+	
+	// Add statusBar to the bottom of the right pane
+	right := container.NewBorder(topBar, statusBar, nil, nil, splitRight)
 
 	split := container.NewHSplit(left, right)
 	split.SetOffset(0.3)
