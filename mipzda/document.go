@@ -12,7 +12,7 @@ type Document struct {
 	Synopsis string
 	Tags     []string
 	Content  string
-	Parsed   []gemtext.Element // We will extract the elements from ASL.Visit
+	Parsed   []gemtext.Element // Elements extracted via AST.Visit
 }
 
 func ParseGemtext(content string) Document {
@@ -51,27 +51,22 @@ func ParseGemtext(content string) Document {
 	}
 
 	// Second pass: extract tags from the bulleted list following the last header
-	if lastHLineIdx != -1 && lastHLineIdx+1 < len(elements) {
-		for i := lastHLineIdx + 1; i < len(elements); i++ {
-			elem := elements[i]
-			if elem.Type() == gemtext.ElementTypes.List() {
-				l := elem.(gemtext.List)
-				doc.Tags = append(doc.Tags, l.Text())
-			} else if elem.Type() == gemtext.ElementTypes.Text() {
-				t := elem.(gemtext.Text)
-				if strings.TrimSpace(t.Text()) == "" {
-					continue // Ignore empty text lines within the list area
-				}
-				// Break if we hit non-empty text
-				goto TagExtractionDone
-			} else if elem.Type() == gemtext.ElementTypes.Heading() {
-				goto TagExtractionDone
-			} else {
-				goto TagExtractionDone
+tagLoop:
+	for i := lastHLineIdx + 1; i < len(elements); i++ {
+		elem := elements[i]
+		if elem.Type() == gemtext.ElementTypes.List() {
+			l := elem.(gemtext.List)
+			doc.Tags = append(doc.Tags, l.Text())
+		} else if elem.Type() == gemtext.ElementTypes.Text() {
+			t := elem.(gemtext.Text)
+			if strings.TrimSpace(t.Text()) == "" {
+				continue // ignore empty text lines within the list area
 			}
+			break tagLoop
+		} else {
+			break tagLoop
 		}
 	}
-TagExtractionDone:
 
 	if doc.Title == "" {
 		doc.Title = "Untitled"
@@ -80,7 +75,7 @@ TagExtractionDone:
 	return doc
 }
 
-var ExampleDocuments = []string{
+var exampleDocuments = []string{
 	`# Welcome to Mipzda
 Mipzda is your personal portal into the Gemini space over I2P. This document serves as a brief introduction.
 
@@ -117,9 +112,9 @@ It uses "garlic routing" to protect your privacy.
 * Knowledge/Privacy`,
 }
 
-func GetHardcodedDocuments() []Document {
-	docs := make([]Document, len(ExampleDocuments))
-	for i, content := range ExampleDocuments {
+func getHardcodedDocuments() []Document {
+	docs := make([]Document, len(exampleDocuments))
+	for i, content := range exampleDocuments {
 		docs[i] = ParseGemtext(content)
 		docs[i].ID = i
 	}

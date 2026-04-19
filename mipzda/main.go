@@ -3,13 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
+	neturl "net/url"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -19,11 +24,11 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/go-i2p/go-i2p/lib/config"
 	"github.com/go-i2p/go-sam-bridge/lib/embedding"
 	"github.com/go-i2p/i2pkeys"
-	"github.com/go-i2p/sam3"
-	"github.com/go-i2p/go-i2p/lib/config"
 	i2plogger "github.com/go-i2p/logger"
+	"github.com/go-i2p/sam3"
 	"github.com/makeworld-the-better-one/go-gemini"
 	gemtext "github.com/mcecode/gemtext-parser"
 	"github.com/sirupsen/logrus"
@@ -32,7 +37,15 @@ import (
 const DefaultSamAddr = "127.0.0.1:7656"
 const DefaultFontSize float64 = 14.0
 
-var activeSamAddr string
+// Package-level state for the active SAM session. The session is created lazily
+// on the first fetch and reused for all subsequent navigations.
+var (
+	activeSamAddr string
+	currentURL    string
+	samConn       *sam3.SAM
+	samStream     *sam3.StreamSession
+	samMu         sync.Mutex
+)
 
 type customTheme struct {
 	fyne.Theme
@@ -55,101 +68,179 @@ func checkPort(addr string) bool {
 	return true
 }
 
-func fetchDocument(app fyne.App, url string, updateProgress func(string)) (Document, error) {
-	logrus.Debugf("fetchDocument called for URL: %s", url)
+// ensureSession lazily creates and caches a SAM connection and stream session.
+// Subsequent calls return immediately if the session is already established.
+// If the dial-time proxy detects a broken session, it nils samStream/samConn
+// so the next call here recreates them.
+func ensureSession(myApp fyne.App, updateProgress func(string)) error {
+	samMu.Lock()
+	defer samMu.Unlock()
 
-	if !strings.HasPrefix(url, "gemini://") {
-		return Document{}, fmt.Errorf("invalid URL: scheme 'gemini://' is required")
+	if samStream != nil {
+		return nil
 	}
 
 	updateProgress("Connecting to local I2P router...")
-	logrus.Debugf("Attempting to connect to active SAM bridge at %s", activeSamAddr)
+	logrus.Debugf("Connecting to SAM bridge at %s", activeSamAddr)
 	sam, err := sam3.NewSAM(activeSamAddr)
 	if err != nil {
-		logrus.Errorf("Failed to connect to active SAM bridge at %s: %v", activeSamAddr, err)
-		return Document{}, fmt.Errorf("failed to connect to I2P SAM bridge at %s: %w", activeSamAddr, err)
+		logrus.Errorf("Failed to connect to SAM bridge at %s: %v", activeSamAddr, err)
+		return fmt.Errorf("failed to connect to I2P SAM bridge at %s: %w", activeSamAddr, err)
 	}
-	defer sam.Close()
-	logrus.Infof("Successfully connected to I2P SAM bridge at %s", activeSamAddr)
-
+	// Fix for sam3 bug: explicitly set the host/port so AcceptI2P connects
+	// to the right router instead of defaulting to 127.0.0.1.
 	sam.Config.SamHost, sam.Config.SamPort, _ = net.SplitHostPort(activeSamAddr)
+	logrus.Infof("Connected to I2P SAM bridge at %s", activeSamAddr)
 
 	updateProgress("Loading persistent I2P destination...")
-	
 	var keys i2pkeys.I2PKeys
-	i2pKeysStr := app.Preferences().String("clientI2PKeys")
+	i2pKeysStr := myApp.Preferences().String("clientI2PKeys")
 	if i2pKeysStr == "" {
 		logrus.Debug("Generating new persistent I2P client keys...")
 		keys, err = sam.NewKeys("SIGNATURE_TYPE=EdDSA_SHA512_Ed25519")
 		if err != nil {
+			sam.Close()
 			logrus.Errorf("Failed to generate I2P keys: %v", err)
-			return Document{}, fmt.Errorf("failed to generate I2P keys: %w", err)
+			return fmt.Errorf("failed to generate I2P keys: %w", err)
 		}
-		
 		var buf bytes.Buffer
 		if err := i2pkeys.StoreKeysIncompat(keys, &buf); err != nil {
-			return Document{}, fmt.Errorf("failed to serialize I2P keys: %w", err)
+			sam.Close()
+			return fmt.Errorf("failed to serialize I2P keys: %w", err)
 		}
-		app.Preferences().SetString("clientI2PKeys", buf.String())
+		myApp.Preferences().SetString("clientI2PKeys", buf.String())
 	} else {
 		logrus.Debug("Loading existing I2P client keys...")
 		keys, err = i2pkeys.LoadKeysIncompat(strings.NewReader(i2pKeysStr))
 		if err != nil {
-			return Document{}, fmt.Errorf("failed to parse saved I2P keys: %w", err)
+			sam.Close()
+			return fmt.Errorf("failed to parse saved I2P keys: %w", err)
 		}
 	}
-	logrus.Debugf("Client I2P destination is: %s.b32.i2p", keys.Addr().Base32())
-
-	// Load persistent TLS Identity
-	tlsCertStr := app.Preferences().String("clientTLSCert")
-	tlsKeyStr := app.Preferences().String("clientTLSKey")
+	logrus.Debugf("Client I2P destination: %s.b32.i2p", keys.Addr().Base32())
 
 	updateProgress("Building I2P tunnels (this can take several minutes)...")
 	logrus.Debug("Creating I2P stream session...")
 	sessionID := fmt.Sprintf("mipzda-client-%d", time.Now().UnixNano())
 	stream, err := sam.NewStreamSession(sessionID, keys, sam3.Options_Default)
 	if err != nil {
+		sam.Close()
 		logrus.Errorf("Failed to create I2P stream session: %v", err)
-		return Document{}, fmt.Errorf("failed to create I2P stream session: %w", err)
+		return fmt.Errorf("failed to create I2P stream session: %w", err)
 	}
-	defer stream.Close()
 	logrus.Info("I2P stream session created successfully.")
+
+	samConn = sam
+	samStream = stream
+	return nil
+}
+
+// checkTOFU implements Trust On First Use certificate pinning for Gemini over I2P.
+// On first connection to a host the certificate's SHA-256 fingerprint is stored
+// in app preferences. Subsequent connections must present the same fingerprint.
+func checkTOFU(myApp fyne.App, host string, cert *x509.Certificate) error {
+	fingerprint := sha256.Sum256(cert.Raw)
+	fpHex := hex.EncodeToString(fingerprint[:])
+
+	key := "tofu_" + host
+	stored := myApp.Preferences().String(key)
+	if stored == "" {
+		myApp.Preferences().SetString(key, fpHex)
+		logrus.Infof("TOFU: Trusting new certificate for %s (fingerprint: %s...)", host, fpHex[:16])
+		return nil
+	}
+	if stored != fpHex {
+		return fmt.Errorf(
+			"certificate mismatch for %s\nPinned:   %s...\nReceived: %s...\n\nThe server's identity has changed. If you trust this change, clear the saved fingerprint via Settings.",
+			host, stored[:16], fpHex[:16],
+		)
+	}
+	return nil
+}
+
+func fetchDocument(myApp fyne.App, url string, updateProgress func(string)) (Document, error) {
+	logrus.Debugf("fetchDocument called for URL: %s", url)
+
+	if !strings.HasPrefix(url, "gemini://") {
+		return Document{}, fmt.Errorf("invalid URL: scheme 'gemini://' is required")
+	}
+
+	// Parse the host now for TOFU, before the fetch.
+	parsed, err := neturl.Parse(url)
+	if err != nil {
+		return Document{}, fmt.Errorf("invalid URL: %w", err)
+	}
+	host := parsed.Hostname()
+
+	if err := ensureSession(myApp, updateProgress); err != nil {
+		return Document{}, err
+	}
+
+	// Snapshot the stream under the lock so the proxy closure below has a
+	// stable reference even if another goroutine resets the session.
+	samMu.Lock()
+	stream := samStream
+	samMu.Unlock()
+
 	updateProgress("I2P session ready. Dialing destination...")
 
+	// Load persistent TLS identity for Gemini client certificate authentication.
+	tlsCertStr := myApp.Preferences().String("clientTLSCert")
+	tlsKeyStr := myApp.Preferences().String("clientTLSKey")
+
 	client := &gemini.Client{
+		// NoHostnameCheck: b32.i2p addresses are not valid TLS SNI hostnames.
+		// NoTimeCheck: self-signed certs on hidden services often have wide or
+		// unusual validity windows. TOFU (below) provides the identity guarantee.
+		NoHostnameCheck: true,
+		NoTimeCheck:     true,
 		Proxy: func(dialer *net.Dialer, addr string) (net.Conn, error) {
-			logrus.Debugf("Gemini client Proxy dialing address: %s", addr)
-			host, _, err := net.SplitHostPort(addr)
+			dialHost, _, err := net.SplitHostPort(addr)
 			if err != nil {
-				host = addr
+				dialHost = addr
 			}
-			logrus.Debugf("Extracted I2P host: %s", host)
-			updateProgress(fmt.Sprintf("Building garlic path to %s...", host))
-			conn, err := stream.DialI2P(i2pkeys.I2PAddr(host))
+			logrus.Debugf("Dialing I2P address: %s", dialHost)
+			updateProgress(fmt.Sprintf("Building garlic path to %s...", dialHost))
+			conn, err := stream.DialI2P(i2pkeys.I2PAddr(dialHost))
 			if err != nil {
-				logrus.Errorf("stream.DialI2P failed for %s: %v (Check if tunnels are ready)", host, err)
-			} else {
-				logrus.Infof("Successfully established I2P TCP-like stream to %s", host)
-				updateProgress("Stream established. Performing TLS handshake...")
+				logrus.Errorf("DialI2P failed for %s: %v", dialHost, err)
+				// The session appears broken; nil it out so the next fetch recreates it.
+				samMu.Lock()
+				if samStream == stream {
+					samStream.Close()
+					samStream = nil
+					samConn.Close()
+					samConn = nil
+				}
+				samMu.Unlock()
+				return nil, err
 			}
-			return conn, err
+			logrus.Infof("I2P stream established to %s", dialHost)
+			updateProgress("Stream established. Performing TLS handshake...")
+			return conn, nil
 		},
-		Insecure: true,
 	}
 
-	logrus.Debugf("Initiating Gemini protocol fetch for %s...", url)
-	// Authenticate the Gemini request using our persistent Client Certificate
+	logrus.Debugf("Fetching %s...", url)
 	resp, err := client.FetchWithCert(url, []byte(tlsCertStr), []byte(tlsKeyStr))
 	if err != nil {
 		now := time.Now().Format("15:04:05")
-		logrus.Errorf("[%s] Gemini Fetch failed: %v", now, err)
+		logrus.Errorf("[%s] Gemini fetch failed: %v", now, err)
 		if strings.Contains(err.Error(), "CANT_REACH_PEER") || strings.Contains(err.Error(), "Can not reach peer") {
-			return Document{}, fmt.Errorf("[%s] Can not reach peer over I2P.\n\nIf you just started the embedded router, it may take 5-15 minutes for the I2P network to build tunnels and populate the network database. Please try again shortly.", now)
+			return Document{}, fmt.Errorf("[%s] Can not reach peer over I2P.\n\nIf you just started the embedded router, it may take 5–15 minutes for the I2P network to build tunnels and populate the network database. Please try again shortly.", now)
 		}
-		return Document{}, fmt.Errorf("[%s] failed to fetch gemini over I2P: %w", now, err)
+		return Document{}, fmt.Errorf("[%s] failed to fetch Gemini over I2P: %w", now, err)
 	}
 	defer resp.Body.Close()
 	logrus.Infof("Gemini fetch succeeded with status %d", resp.Status)
+
+	// TOFU: verify the server certificate matches our pinned fingerprint.
+	if resp.Cert != nil {
+		if err := checkTOFU(myApp, host, resp.Cert); err != nil {
+			return Document{}, err
+		}
+	}
+
 	updateProgress("Headers received. Downloading content...")
 
 	if resp.Status != 20 {
@@ -226,11 +317,11 @@ func main() {
 	// 1. Configure all loggers to use the global standard logger at Info level
 	logrus.SetLevel(logrus.InfoLevel)
 	logrus.SetOutput(os.Stdout)
-	
+
 	// Ensure the internal Go-I2P logger also uses this configuration
 	i2plog := i2plogger.GetGoI2PLogger()
 	i2plog.Logger = logrus.StandardLogger()
-	
+
 	logger := logrus.StandardLogger()
 	logger.Info("Starting Mipzda. Initializing I2P configuration...")
 
@@ -320,7 +411,7 @@ func main() {
 	myWindow := myApp.NewWindow("Mipzda - I2P Gemini Portal")
 	myWindow.Resize(fyne.NewSize(800, 600))
 
-	docs := GetHardcodedDocuments()
+	docs := getHardcodedDocuments()
 	tagRoot := buildTagTree(docs)
 
 	// UI Components
@@ -334,10 +425,13 @@ func main() {
 	)
 
 	var filteredDocs []Document
+	var currentTagPath string
+
 	updateDocList := func(tagPath string) {
+		currentTagPath = tagPath
 		filteredDocs = nil
 		seen := make(map[int]bool)
-		
+
 		var findDocs func(n *TagNode)
 		findDocs = func(n *TagNode) {
 			for _, id := range n.DocIDs {
@@ -369,9 +463,9 @@ func main() {
 				}
 			}
 		}
-		
+
 		findDocs(current)
-		
+
 		docList.Length = func() int { return len(filteredDocs) }
 		docList.UpdateItem = func(id widget.ListItemID, obj fyne.CanvasObject) {
 			doc := filteredDocs[id]
@@ -380,8 +474,13 @@ func main() {
 		docList.Refresh()
 	}
 
+	// navigateTo is the single entry point for all navigation: the Go button,
+	// link clicks, and any future back/forward controls all funnel through here.
+	// It is declared as a var so renderDocument can capture it for link buttons.
+	var navigateTo func(rawURL string)
+
 	docList.OnSelected = func(id widget.ListItemID) {
-		renderDocument(filteredDocs[id], docView)
+		renderDocument(filteredDocs[id], docView, navigateTo)
 	}
 
 	tree := widget.NewTree(
@@ -431,21 +530,36 @@ func main() {
 		if url == "" {
 			return
 		}
+		navigateTo(url)
+	})
 
-		docView.Objects = nil
-		docView.Refresh()
-		statusLabel.SetText(fmt.Sprintf("Loading %s...", url))
+	navigateTo = func(rawURL string) {
+		// Resolve relative URLs against the current page.
+		if !strings.HasPrefix(rawURL, "gemini://") && currentURL != "" {
+			base, err := neturl.Parse(currentURL)
+			if err == nil {
+				ref, err := neturl.Parse(rawURL)
+				if err == nil {
+					rawURL = base.ResolveReference(ref).String()
+				}
+			}
+		}
+
+		addressEntry.SetText(rawURL)
+		docView.RemoveAll()
+		statusLabel.SetText(fmt.Sprintf("Loading %s...", rawURL))
 
 		progressCallback := func(msg string) {
 			statusLabel.SetText(msg)
-			logrus.Info("Status: " + msg) // Ensure status is explicitly logged
+			logrus.Info("Status: " + msg)
 		}
 
+		url := rawURL // capture for the goroutine
 		go func() {
 			doc, err := fetchDocument(myApp, url, progressCallback)
 			if err != nil {
 				statusLabel.SetText("Error fetching document.")
-				docView.Objects = nil
+				docView.RemoveAll()
 				errLabel := widget.NewLabel(fmt.Sprintf("Error fetching document:\n%v", err))
 				errLabel.TextStyle = fyne.TextStyle{Bold: true}
 				errLabel.Wrapping = fyne.TextWrapWord
@@ -453,14 +567,16 @@ func main() {
 				docView.Refresh()
 				return
 			}
+			currentURL = url
 			statusLabel.SetText(fmt.Sprintf("Loaded %s", url))
-			renderDocument(doc, docView)
+			renderDocument(doc, docView, navigateTo)
 		}()
-	})
+	}
 
-	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {		addrEntry := widget.NewEntry()
+	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {
+		addrEntry := widget.NewEntry()
 		addrEntry.SetText(myApp.Preferences().StringWithFallback("samAddr", DefaultSamAddr))
-		
+
 		fontEntry := widget.NewEntry()
 		fontEntry.SetText(fmt.Sprintf("%.1f", myApp.Preferences().FloatWithFallback("fontSize", DefaultFontSize)))
 
@@ -475,7 +591,7 @@ func main() {
 				newAddr := strings.TrimSpace(addrEntry.Text)
 				myApp.Preferences().SetString("samAddr", newAddr)
 				activeSamAddr = newAddr
-				
+
 				// Font
 				if fs, err := strconv.ParseFloat(fontEntry.Text, 64); err == nil && fs > 5 && fs < 100 {
 					myApp.Preferences().SetFloat("fontSize", fs)
@@ -487,11 +603,40 @@ func main() {
 		}, myWindow)
 	})
 
+	// Wire up search: filter docs by title or tags containing the search text.
+	searchEntry.OnChanged = func(text string) {
+		if text == "" {
+			updateDocList(currentTagPath)
+			return
+		}
+		lower := strings.ToLower(text)
+		filteredDocs = nil
+		for _, doc := range docs {
+			matched := strings.Contains(strings.ToLower(doc.Title), lower)
+			if !matched {
+				for _, tag := range doc.Tags {
+					if strings.Contains(strings.ToLower(tag), lower) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				filteredDocs = append(filteredDocs, doc)
+			}
+		}
+		docList.Length = func() int { return len(filteredDocs) }
+		docList.UpdateItem = func(id widget.ListItemID, obj fyne.CanvasObject) {
+			obj.(*widget.Label).SetText(filteredDocs[id].Title)
+		}
+		docList.Refresh()
+	}
+
 	topBar := container.NewBorder(nil, nil, nil, container.NewHBox(goBtn, settingsBtn), addressEntry)
 	left := container.NewBorder(searchEntry, nil, nil, nil, tree)
 	splitRight := container.NewHSplit(docList, docScroll)
 	splitRight.SetOffset(0.3)
-	
+
 	// Add statusBar to the bottom of the right pane
 	right := container.NewBorder(topBar, statusBar, nil, nil, splitRight)
 
@@ -503,10 +648,25 @@ func main() {
 	updateDocList("")
 	myWindow.ShowAndRun()
 
+	// Cleanup: stop embedded router and close persistent SAM session.
+	if bridge != nil {
+		logrus.Info("Stopping embedded SAM bridge...")
+		if err := bridge.Stop(context.Background()); err != nil {
+			logrus.WithError(err).Warn("Error stopping embedded bridge")
+		}
+	}
 	if tcpListener != nil {
 		logrus.Info("Closing embedded TCP listener.")
 		tcpListener.Close()
 	}
+	samMu.Lock()
+	if samStream != nil {
+		samStream.Close()
+	}
+	if samConn != nil {
+		samConn.Close()
+	}
+	samMu.Unlock()
 }
 
 func findNode(root *TagNode, path string) *TagNode {
@@ -531,9 +691,9 @@ func findNode(root *TagNode, path string) *TagNode {
 	return current
 }
 
-func renderDocument(doc Document, docView *fyne.Container) {
-	docView.Objects = nil
-	
+func renderDocument(doc Document, docView *fyne.Container, navigate func(string)) {
+	docView.RemoveAll()
+
 	inPreformat := false
 	var preformatBuffer []string
 
@@ -575,29 +735,30 @@ func renderDocument(doc Document, docView *fyne.Container) {
 			} else if h.Level() == gemtext.HeadingLevels.SubSubHeading() {
 				level = widget.RichTextStyleStrong
 			}
-			
+
 			rt := widget.NewRichText(&widget.TextSegment{
 				Style: level,
 				Text:  h.Text(),
 			})
 			docView.Add(rt)
-			
+
 		} else if elem.Type() == gemtext.ElementTypes.List() {
 			l := elem.(gemtext.List)
 			docView.Add(widget.NewLabel(" • " + l.Text()))
-			
+
 		} else if elem.Type() == gemtext.ElementTypes.Link() {
 			l := elem.(gemtext.Link)
 			name := l.Text()
 			if name == "" {
 				name = l.URL()
 			}
+			linkURL := l.URL()
 			btn := widget.NewButton("=> "+name, func() {
-				fmt.Println("Link clicked:", l.URL())
+				navigate(linkURL)
 			})
 			btn.Alignment = widget.ButtonAlignLeading
 			docView.Add(btn)
-			
+
 		} else if elem.Type() == gemtext.ElementTypes.Quote() {
 			q := elem.(gemtext.Quote)
 			label := widget.NewLabel(q.Text())
@@ -607,7 +768,7 @@ func renderDocument(doc Document, docView *fyne.Container) {
 				label,
 			)
 			docView.Add(padded)
-			
+
 		} else if elem.Type() == gemtext.ElementTypes.Text() {
 			t := elem.(gemtext.Text)
 			if t.Text() == "" {
@@ -625,10 +786,10 @@ func renderDocument(doc Document, docView *fyne.Container) {
 			}
 		}
 	}
-	
+
 	if inPreformat {
 		flushPreformat()
 	}
-	
+
 	docView.Refresh()
 }
