@@ -2,6 +2,9 @@
 
 all: mipzda mipzda-amd64.apk mipzda-arm64.apk
 
+run: mipzda
+	./$<
+
 mipzda: main.go go.mod go.sum
 	go build -buildvcs=false -o $@
 

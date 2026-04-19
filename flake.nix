@@ -33,7 +33,7 @@
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
           # fyne
-          # gemini-cli
+            claude-code
             go
             libx11
             libxcursor
@@ -44,7 +44,6 @@
             pkg-config
             jdk17
             androidSdk.androidsdk
-            nodejs_24
             vscode
           ];
           shellHook = ''
@@ -59,11 +58,11 @@
             export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
             export JAVA_HOME="${pkgs.jdk17.home}"
 
-            # Check if gemini-cli is installed
-            if ! command -v gemini &> /dev/null; then
-              echo "Installing Gemini CLI into local prefix..."
-              npm install -g @google/gemini-cli
-            fi
+            # Personal environment for Claude Code
+            export CLAUDE_CONFIG_DIR=~/.claude-personal
+
+            # Prompt
+            export PS1="\[\e[1;32m\][nix-shell:\w]$\[\e[m\] "
           '';
         };
       }
