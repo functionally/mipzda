@@ -187,11 +187,12 @@ func main() {
 	})
 
 	// 4. Setup Gemini Server
+	// Note: TLS is handled below by wrapping the I2P listener with tls.NewListener.
+	// gemini.Server.GetCertificate is only used by ListenAndServe (which creates its
+	// own TLS listener); since we call Serve directly with a pre-wrapped TLS listener,
+	// that field is not set here.
 	srv := &gemini.Server{
 		Handler: handler,
-		GetCertificate: func(hostname string) (*tls.Certificate, error) {
-			return &cert, nil
-		},
 	}
 
 	// 5. Wrap I2P Listener with TLS (Gemini requires TLS)
