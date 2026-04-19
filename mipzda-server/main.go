@@ -94,8 +94,8 @@ func main() {
 	// 4. Generate/Load I2P Keys
 	var keys i2pkeys.I2PKeys
 	if cfg.I2PKeys == "" {
-		log.Printf("No I2P keys found in config, generating new keys...")
-		keys, err = sam.NewKeys()
+		log.Printf("No I2P keys found in config, generating new EdDSA keys...")
+		keys, err = sam.NewKeys("SIGNATURE_TYPE=EdDSA_SHA512_Ed25519")
 		if err != nil {
 			log.Fatalf("Failed to generate I2P keys: %v", err)
 		}

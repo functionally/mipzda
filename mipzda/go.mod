@@ -4,8 +4,10 @@ go 1.26.1
 
 require (
 	fyne.io/fyne/v2 v2.5.3
+	github.com/go-i2p/go-i2p v0.1.3
 	github.com/go-i2p/go-sam-bridge v0.1.3
 	github.com/go-i2p/i2pkeys v0.33.92
+	github.com/go-i2p/logger v0.1.5
 	github.com/go-i2p/sam3 v0.33.92
 	github.com/makeworld-the-better-one/go-gemini v0.13.1
 	github.com/mcecode/gemtext-parser v0.1.0
@@ -37,10 +39,8 @@ require (
 	github.com/go-i2p/elgamal v0.0.2 // indirect
 	github.com/go-i2p/go-datagrams v0.1.1 // indirect
 	github.com/go-i2p/go-i2cp v0.1.3 // indirect
-	github.com/go-i2p/go-i2p v0.1.3 // indirect
 	github.com/go-i2p/go-noise v0.1.1 // indirect
 	github.com/go-i2p/go-streaming v0.1.1 // indirect
-	github.com/go-i2p/logger v0.1.5 // indirect
 	github.com/go-i2p/noise v0.0.0-20251212204422-ded862d8cdf9 // indirect
 	github.com/go-i2p/su3 v0.0.1 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect

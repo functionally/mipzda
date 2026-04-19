@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/go-i2p/go-sam-bridge/lib/embedding"
 	"github.com/go-i2p/i2pkeys"
 	"github.com/go-i2p/sam3"
+	"github.com/go-i2p/go-i2p/lib/config"
+	i2plogger "github.com/go-i2p/logger"
 	"github.com/makeworld-the-better-one/go-gemini"
 	gemtext "github.com/mcecode/gemtext-parser"
 	"github.com/sirupsen/logrus"
@@ -77,7 +80,7 @@ func fetchDocument(app fyne.App, url string, updateProgress func(string)) (Docum
 	i2pKeysStr := app.Preferences().String("clientI2PKeys")
 	if i2pKeysStr == "" {
 		logrus.Debug("Generating new persistent I2P client keys...")
-		keys, err = sam.NewKeys()
+		keys, err = sam.NewKeys("SIGNATURE_TYPE=EdDSA_SHA512_Ed25519")
 		if err != nil {
 			logrus.Errorf("Failed to generate I2P keys: %v", err)
 			return Document{}, fmt.Errorf("failed to generate I2P keys: %w", err)
@@ -121,9 +124,10 @@ func fetchDocument(app fyne.App, url string, updateProgress func(string)) (Docum
 				host = addr
 			}
 			logrus.Debugf("Extracted I2P host: %s", host)
+			updateProgress(fmt.Sprintf("Building garlic path to %s...", host))
 			conn, err := stream.DialI2P(i2pkeys.I2PAddr(host))
 			if err != nil {
-				logrus.Errorf("stream.DialI2P failed for %s: %v", host, err)
+				logrus.Errorf("stream.DialI2P failed for %s: %v (Check if tunnels are ready)", host, err)
 			} else {
 				logrus.Infof("Successfully established I2P TCP-like stream to %s", host)
 				updateProgress("Stream established. Performing TLS handshake...")
@@ -137,11 +141,12 @@ func fetchDocument(app fyne.App, url string, updateProgress func(string)) (Docum
 	// Authenticate the Gemini request using our persistent Client Certificate
 	resp, err := client.FetchWithCert(url, []byte(tlsCertStr), []byte(tlsKeyStr))
 	if err != nil {
-		logrus.Errorf("Gemini Fetch failed: %v", err)
+		now := time.Now().Format("15:04:05")
+		logrus.Errorf("[%s] Gemini Fetch failed: %v", now, err)
 		if strings.Contains(err.Error(), "CANT_REACH_PEER") || strings.Contains(err.Error(), "Can not reach peer") {
-			return Document{}, fmt.Errorf("Can not reach peer over I2P.\n\nIf you just started the embedded router, it may take 5-15 minutes for the I2P network to build tunnels and populate the network database. Please try again shortly.")
+			return Document{}, fmt.Errorf("[%s] Can not reach peer over I2P.\n\nIf you just started the embedded router, it may take 5-15 minutes for the I2P network to build tunnels and populate the network database. Please try again shortly.", now)
 		}
-		return Document{}, fmt.Errorf("failed to fetch gemini over I2P: %w", err)
+		return Document{}, fmt.Errorf("[%s] failed to fetch gemini over I2P: %w", now, err)
 	}
 	defer resp.Body.Close()
 	logrus.Infof("Gemini fetch succeeded with status %d", resp.Status)
@@ -218,9 +223,16 @@ func sortTree(node *TagNode) {
 func main() {
 	myApp := app.NewWithID("io.i2p.portal")
 
-	// Enable verbose debugging
-	logger := logrus.New()
-	logger.SetLevel(logrus.DebugLevel)
+	// 1. Configure all loggers to use the global standard logger at Info level
+	logrus.SetLevel(logrus.InfoLevel)
+	logrus.SetOutput(os.Stdout)
+	
+	// Ensure the internal Go-I2P logger also uses this configuration
+	i2plog := i2plogger.GetGoI2PLogger()
+	i2plog.Logger = logrus.StandardLogger()
+	
+	logger := logrus.StandardLogger()
+	logger.Info("Starting Mipzda. Initializing I2P configuration...")
 
 	// Load settings
 	if !myApp.Preferences().Bool("settings_initialized") {
@@ -254,6 +266,26 @@ func main() {
 		logger.Infof("Found running I2P router at %s. Skipping embedded router.", activeSamAddr)
 	} else {
 		logger.Infof("No running I2P router found at %s. Starting embedded router...", activeSamAddr)
+
+		// CRITICAL FIX: The go-i2p embedded router hardcodes its default reseed server
+		// to an endpoint (reseed.i2pgit.org) that currently returns 404, causing bootstrap
+		// to fail immediately. We must inject known-working default servers into the global
+		// config pointer before starting the bridge.
+		logger.Info("Injecting working reseed servers into global I2P configuration...")
+		config.DefaultBootstrapConfig.ReseedServers = []*config.ReseedConfig{
+			{
+				Url:            "https://reseed.i2p-projekt.de/",
+				SU3Fingerprint: "zittymac_at_gmail.com.crt",
+			},
+			{
+				Url:            "https://reseed.rubenwardy.com/",
+				SU3Fingerprint: "rubenwardy_at_gmail.com.crt",
+			},
+			{
+				Url:            "https://reseed.i2pd.xyz/",
+				SU3Fingerprint: "hottuna_at_me.com.crt",
+			},
+		}
 
 		var err error
 		tcpListener, err = net.Listen("tcp", activeSamAddr)
