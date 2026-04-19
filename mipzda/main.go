@@ -1,6 +1,8 @@
 package main
 
 import (
+	_ "embed"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -11,6 +13,7 @@ import (
 	"net"
 	neturl "net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +39,13 @@ import (
 
 const DefaultSamAddr = "127.0.0.1:7656"
 const DefaultFontSize float64 = 14.0
+
+// bundledNetDb is a snapshot of I2P RouterInfo files fetched from a live router.
+// It is used as a fallback seed when no external I2P router is available and the
+// embedded router's own saved NetDB is empty or stale.
+//
+//go:embed netDb.zip
+var bundledNetDb []byte
 
 // Package-level state for the active SAM session. The session is created lazily
 // on the first fetch and reused for all subsequent navigations.
@@ -358,11 +368,42 @@ func main() {
 	} else {
 		logger.Infof("No running I2P router found at %s. Starting embedded router...", activeSamAddr)
 
-		// CRITICAL FIX: The go-i2p embedded router hardcodes its default reseed server
-		// to an endpoint (reseed.i2pgit.org) that currently returns 404, causing bootstrap
-		// to fail immediately. We must inject known-working default servers into the global
-		// config pointer before starting the bridge.
-		logger.Info("Injecting working reseed servers into global I2P configuration...")
+		// Configure the bootstrap strategy before starting the bridge:
+		//
+		// 1. Bundled reseed zip (Fix B): extracted once to ~/.go-i2p/netDb.zip so the
+		//    file bootstrap can seed the router without any internet access.
+		//
+		// 2. Persist the NetDB: add the embedded router's own netDb directory to the
+		//    local search paths so that after a successful run the cached RouterInfos
+		//    are re-used on the next start (avoiding a full reseed each time).
+		//
+		// 3. Keep the remote reseed list as a last-resort fallback with working servers
+		//    (the default only includes reseed.i2pgit.org which currently returns 404).
+		homeDir, err := os.UserHomeDir()
+		if err != nil {
+			logger.Fatalf("Failed to determine home directory: %v", err)
+		}
+		goI2PDir := filepath.Join(homeDir, ".go-i2p")
+		if err := os.MkdirAll(goI2PDir, 0755); err != nil {
+			logger.Fatalf("Failed to create go-i2p data directory: %v", err)
+		}
+
+		// Extract the bundled seed zip once; never overwrite a file the user may
+		// have replaced with a fresher snapshot.
+		netDbZipPath := filepath.Join(goI2PDir, "netDb.zip")
+		if _, err := os.Stat(netDbZipPath); os.IsNotExist(err) {
+			logger.Infof("Extracting bundled NetDB seed to %s...", netDbZipPath)
+			if err := os.WriteFile(netDbZipPath, bundledNetDb, 0644); err != nil {
+				logger.Warnf("Failed to write bundled NetDB seed: %v — remote reseed will be used instead", err)
+			}
+		}
+		config.DefaultBootstrapConfig.ReseedFilePath = netDbZipPath
+
+		// Teach the local-netDb bootstrap where the embedded router saves its own
+		// RouterInfo cache, so subsequent starts can reuse it without re-seeding.
+		savedNetDbPath := filepath.Join(goI2PDir, "config", "netDb")
+		config.DefaultBootstrapConfig.LocalNetDbPaths = []string{savedNetDbPath}
+
 		config.DefaultBootstrapConfig.ReseedServers = []*config.ReseedConfig{
 			{
 				Url:            "https://reseed.i2p-projekt.de/",
@@ -378,7 +419,6 @@ func main() {
 			},
 		}
 
-		var err error
 		tcpListener, err = net.Listen("tcp", activeSamAddr)
 		if err != nil {
 			logger.Fatalf("Failed to bind local port for embedded router at %s: %v", activeSamAddr, err)
@@ -585,7 +625,7 @@ func main() {
 			widget.NewFormItem("Font Size", fontEntry),
 		}
 
-		dialog.ShowForm("Settings", "Save", "Cancel", items, func(saved bool) {
+		d := dialog.NewForm("Settings", "Save", "Cancel", items, func(saved bool) {
 			if saved {
 				// Address
 				newAddr := strings.TrimSpace(addrEntry.Text)
@@ -601,6 +641,8 @@ func main() {
 				dialog.ShowInformation("Settings Saved", "Preferences updated.\n\nRestart the app if you need the embedded router to bind to the new SAM address.", myWindow)
 			}
 		}, myWindow)
+		d.Resize(fyne.NewSize(400, 0))
+		d.Show()
 	})
 
 	// Wire up search: filter docs by title or tags containing the search text.

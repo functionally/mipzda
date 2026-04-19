@@ -34,6 +34,7 @@
           buildInputs = with pkgs; [
           # fyne
             claude-code
+            gh
             go
             libx11
             libxcursor

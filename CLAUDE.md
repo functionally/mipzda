@@ -16,6 +16,10 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
 - **Feed Architecture:** Avoid pseudo-protocols like `rss://` or `feed://`. Instead, the client will inspect the MIME type returned by the server (e.g., via the Gemini header). If an RSS/Atom MIME type is detected, the payload will be routed through an internal "Feed Converter" that transforms the XML into standard Gemtext before passing it to the AST parser for UI rendering.
 - **Dependency Management:** When selecting third-party libraries, strongly prefer libraries listed in [pkg.go.dev](https://pkg.go.dev/) that are recently maintained, have a healthy ecosystem, and are demonstrably popular (e.g., strong module adoption).
 
+## Development Notes
+
+See [lessons-learned.md](lessons-learned.md) for technical findings, known bugs, and implementation decisions made during development.
+
 ## Implementation Checklist
 
 ### Phase 1: Foundation and UI Skeleton
