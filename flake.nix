@@ -68,6 +68,10 @@
             export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
             export JAVA_HOME="${pkgs.jdk17.home}"
 
+            # OpenGL / Skiko (Compose Desktop) — NixOS doesn't put libGL on the
+            # default library path, so set it explicitly from the mesa package.
+            export LD_LIBRARY_PATH="${pkgs.mesa}/lib:${pkgs.libglvnd}/lib:${pkgs.vulkan-loader}/lib:$LD_LIBRARY_PATH"
+
             # Personal environment for Claude Code
             export CLAUDE_CONFIG_DIR=~/.claude-personal
 
