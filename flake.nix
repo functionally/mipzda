@@ -32,20 +32,28 @@
       {
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
-          # fyne
+            androidSdk.androidsdk
             claude-code
+          # fyne
             gh
             go
+            jdk17
+            libglvnd
             libx11
+            libxcb
             libxcursor
             libxi
             libxinerama
+            libxkbcommon
             libxrandr
             libxxf86vm
+            mesa
             pkg-config
-            jdk17
-            androidSdk.androidsdk
             vscode
+            vulkan-headers
+            vulkan-loader
+            wayland
+            wayland-protocols
           ];
           shellHook = ''
             # Local npm prefix to avoid sudo

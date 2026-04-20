@@ -16,6 +16,13 @@ In the future, this infrastructure will be expanded to serve and render RSS feed
 - **Feed Architecture:** Avoid pseudo-protocols like `rss://` or `feed://`. Instead, the client will inspect the MIME type returned by the server (e.g., via the Gemini header). If an RSS/Atom MIME type is detected, the payload will be routed through an internal "Feed Converter" that transforms the XML into standard Gemtext before passing it to the AST parser for UI rendering.
 - **Dependency Management:** When selecting third-party libraries, strongly prefer libraries listed in [pkg.go.dev](https://pkg.go.dev/) that are recently maintained, have a healthy ecosystem, and are demonstrably popular (e.g., strong module adoption).
 
+## Implementations
+
+Two parallel client implementations are under evaluation:
+
+- **`mipzda-fyne/`** — Original implementation using the [Fyne](https://fyne.io/) UI toolkit. Cross-platform (Linux, Android). Text in rendered Gemtext is not selectable (a known Fyne limitation up to v2.7.3).
+- **`mipzda-gio/`** — Port using the [Gio](https://gioui.org/) UI toolkit. Same target platforms. Body text is selectable via `widget.Editor` (read-only). Gio uses an immediate-mode programming model. Does not include the embedded I2P router (requires an external `i2pd`/SAM bridge).
+
 ## Development Notes
 
 See [lessons-learned.md](lessons-learned.md) for technical findings, known bugs, and implementation decisions made during development.
