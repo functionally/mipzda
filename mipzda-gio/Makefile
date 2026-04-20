@@ -9,7 +9,7 @@ mipzda: main.go config.go document.go cert.go go.mod go.sum
 	go build -buildvcs=false -o $@
 
 mipzda_gio_amd64.apk: main.go config.go document.go cert.go go.mod go.sum
-	go run gioui.org/cmd/gogio -target android -arch amd64 -appid io.i2p.portal.gio -o $@ .
+	go run gioui.org/cmd/gogio -target android -arch amd64 -appid io.i2p.portal.gio -tags noopengl -o $@ .
 
 mipzda_gio_arm64.apk: main.go config.go document.go cert.go go.mod go.sum
 	go run gioui.org/cmd/gogio -target android -arch amd64 -appid io.i2p.portal.gio -o $@ .
