@@ -1,4 +1,4 @@
-.PHONY: all tidy install-android launch-android
+.PHONY: all tidy install-android launch-android logcat
 
 all: mipzda mipzda_fyne_amd64.apk mipzda_fyne_arm64.apk
 
@@ -23,3 +23,6 @@ install-android: mipzda_fyne_amd64.apk
 
 launch-android: install-android
 	adb shell monkey -p io.i2p.portal -c android.intent.category.LAUNCHER 1
+
+logcat:
+	adb logcat | grep --line-buffered -E "io\.i2p\.portal|GoLog|AndroidRuntime"

@@ -1,4 +1,4 @@
-.PHONY: all run tidy install-android launch-android
+.PHONY: all run tidy install-android launch-android logcat
 
 all: mipzda mipzda_gio_amd64.apk mipzda_gio_arm64.apk
 
@@ -23,3 +23,6 @@ install-android: mipzda_gio_amd64.apk
 
 launch-android: install-android
 	adb shell monkey -p io.i2p.portal.gio -c android.intent.category.LAUNCHER 1
+
+logcat:
+	adb logcat | grep --line-buffered -E "io\.i2p\.portal\.gio|GoLog|AndroidRuntime"

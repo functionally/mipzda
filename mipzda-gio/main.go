@@ -277,6 +277,13 @@ var (
 )
 
 func (a *AppState) layout(gtx layout.Context) {
+	logrus.Debugf("layout: constraints max=%v", gtx.Constraints.Max)
+
+	// Fill the window background explicitly. On Android the EGL surface starts
+	// black; without this the text (dark on dark) is invisible.
+	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+	paint.Fill(gtx.Ops, a.th.Bg)
+
 	if a.showSettings {
 		a.layoutSettingsPanel(gtx)
 		return
