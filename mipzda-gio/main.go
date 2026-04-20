@@ -177,7 +177,13 @@ type AppState struct {
 }
 
 func main() {
+	logrus.SetLevel(logrus.DebugLevel)
+	logrus.SetOutput(os.Stdout)
+	logrus.SetFormatter(&logrus.TextFormatter{FullTimestamp: true})
+
 	go func() {
+		logrus.Info("Mipzda-Gio starting")
+
 		w := new(app.Window)
 		w.Option(app.Title("Mipzda - I2P Gemini Portal"))
 		w.Option(app.Size(unit.Dp(900), unit.Dp(650)))
@@ -186,9 +192,11 @@ func main() {
 		th.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
 
 		cfg := loadConfig()
+		logrus.Infof("Config loaded: SAM address = %s", cfg.SAMAddr)
 
 		// Generate TLS client identity on first run.
 		if cfg.ClientTLSCert == "" || cfg.ClientTLSKey == "" {
+			logrus.Info("Generating new TLS client identity")
 			certPEM, keyPEM, err := GenerateSelfSignedCert()
 			if err != nil {
 				logrus.Fatalf("Failed to generate TLS identity: %v", err)
@@ -211,6 +219,7 @@ func main() {
 		a.addrBar.Submit = true
 		a.setCfgAddr.SingleLine = true
 
+		logrus.Info("Entering Gio event loop")
 		if err := a.run(); err != nil {
 			logrus.Fatal(err)
 		}
@@ -232,6 +241,7 @@ func (a *AppState) run() error {
 			case r := <-a.fetchCh:
 				a.loading = false
 				if r.err != nil {
+					logrus.Errorf("Fetch result error for %s: %v", r.url, r.err)
 					a.status = r.err.Error()
 					a.statusErr = true
 					errText := fmt.Sprintf("Error fetching document:\n\n%v", r.err)
@@ -241,6 +251,7 @@ func (a *AppState) run() error {
 						editor:  newReadOnlyEditor(errText),
 					}}
 				} else {
+					logrus.Infof("Fetch result received: %s (%d widgets)", r.url, len(buildDocWidgets(r.doc)))
 					a.currentURL = r.url
 					a.status = "Loaded " + r.url
 					a.statusErr = false
@@ -267,7 +278,6 @@ var (
 func (a *AppState) layout(gtx layout.Context) {
 	if a.showSettings {
 		a.layoutSettingsPanel(gtx)
-		a.handleSettingsEvents(gtx)
 		return
 	}
 
@@ -283,9 +293,7 @@ func (a *AppState) layout(gtx layout.Context) {
 		}),
 	)
 
-	// Handle events after layout (widgets processed input during their Layout calls).
-	a.handleToolbarEvents(gtx)
-
+	// Consume pending link navigation set during document layout.
 	if a.pendingNav != "" && !a.loading {
 		url := a.pendingNav
 		a.pendingNav = ""
@@ -300,38 +308,43 @@ func (a *AppState) layoutToolbar(gtx layout.Context) layout.Dimensions {
 	}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				ed := material.Editor(a.th, &a.addrBar, "gemini://example.b32.i2p/")
-				return ed.Layout(gtx)
+				dims := material.Editor(a.th, &a.addrBar, "gemini://example.b32.i2p/").Layout(gtx)
+				// Consume address-bar events with the same gtx used to lay it out.
+				for {
+					ev, ok := a.addrBar.Update(gtx)
+					if !ok {
+						break
+					}
+					if _, ok := ev.(widget.SubmitEvent); ok {
+						url := strings.TrimSpace(a.addrBar.Text())
+						logrus.Debugf("Address bar submit: %q", url)
+						a.navigate(url)
+					}
+				}
+				return dims
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				// In Gio v0.9, Clickable.layout() drains the gesture queue before
+				// returning, so Clicked/Update must be called BEFORE Layout.
+				if a.goBtn.Clicked(gtx) {
+					url := strings.TrimSpace(a.addrBar.Text())
+					logrus.Debugf("Go button clicked: address bar text = %q", url)
+					a.navigate(url)
+				}
 				return material.Button(a.th, &a.goBtn, "Go").Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if a.setBtn.Clicked(gtx) {
+					logrus.Debug("Settings button clicked")
+					a.showSettings = true
+					a.setCfgAddr.SetText(a.cfg.SAMAddr)
+				}
 				return material.Button(a.th, &a.setBtn, "Settings").Layout(gtx)
 			}),
 		)
 	})
-}
-
-func (a *AppState) handleToolbarEvents(gtx layout.Context) {
-	for {
-		ev, ok := a.addrBar.Update(gtx)
-		if !ok {
-			break
-		}
-		if _, ok := ev.(widget.SubmitEvent); ok {
-			a.navigate(strings.TrimSpace(a.addrBar.Text()))
-		}
-	}
-	if a.goBtn.Clicked(gtx) {
-		a.navigate(strings.TrimSpace(a.addrBar.Text()))
-	}
-	if a.setBtn.Clicked(gtx) {
-		a.showSettings = true
-		a.setCfgAddr.SetText(a.cfg.SAMAddr)
-	}
 }
 
 func (a *AppState) layoutDocument(gtx layout.Context) layout.Dimensions {
@@ -445,10 +458,16 @@ func (a *AppState) layoutSettingsPanel(gtx layout.Context) layout.Dimensions {
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if a.setSave.Clicked(gtx) {
+								a.handleSettingsSave(gtx)
+							}
 							return material.Button(a.th, &a.setSave, "Save").Layout(gtx)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if a.setCancel.Clicked(gtx) {
+								a.showSettings = false
+							}
 							return material.Button(a.th, &a.setCancel, "Cancel").Layout(gtx)
 						}),
 					)
@@ -458,38 +477,41 @@ func (a *AppState) layoutSettingsPanel(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-func (a *AppState) handleSettingsEvents(gtx layout.Context) {
-	if a.setSave.Clicked(gtx) {
-		a.cfg.SAMAddr = strings.TrimSpace(a.setCfgAddr.Text())
-		// Reset session so next fetch uses new address.
-		a.samMu.Lock()
-		if a.samStream != nil {
-			a.samStream.Close()
-			a.samStream = nil
-		}
-		if a.samConn != nil {
-			a.samConn.Close()
-			a.samConn = nil
-		}
-		a.samMu.Unlock()
-		if err := saveConfig(a.cfg); err != nil {
-			a.status = "Failed to save settings: " + err.Error()
-			a.statusErr = true
-		} else {
-			a.status = "Settings saved."
-			a.statusErr = false
-		}
-		a.showSettings = false
+func (a *AppState) handleSettingsSave(_ layout.Context) {
+	newAddr := strings.TrimSpace(a.setCfgAddr.Text())
+	logrus.Infof("Settings saved: SAM address %q -> %q", a.cfg.SAMAddr, newAddr)
+	a.cfg.SAMAddr = newAddr
+	// Reset session so next fetch uses new address.
+	a.samMu.Lock()
+	if a.samStream != nil {
+		a.samStream.Close()
+		a.samStream = nil
 	}
-	if a.setCancel.Clicked(gtx) {
-		a.showSettings = false
+	if a.samConn != nil {
+		a.samConn.Close()
+		a.samConn = nil
 	}
+	a.samMu.Unlock()
+	if err := saveConfig(a.cfg); err != nil {
+		logrus.Errorf("Failed to save config: %v", err)
+		a.status = "Failed to save settings: " + err.Error()
+		a.statusErr = true
+	} else {
+		a.status = "Settings saved."
+		a.statusErr = false
+	}
+	a.showSettings = false
 }
 
 // ── Navigation & Fetch ────────────────────────────────────────────────────────
 
 func (a *AppState) navigate(rawURL string) {
-	if rawURL == "" || a.loading {
+	if rawURL == "" {
+		logrus.Debug("navigate: ignoring empty URL")
+		return
+	}
+	if a.loading {
+		logrus.Debugf("navigate: ignoring %q — fetch already in progress", rawURL)
 		return
 	}
 
@@ -499,11 +521,14 @@ func (a *AppState) navigate(rawURL string) {
 		if err == nil {
 			ref, err := neturl.Parse(rawURL)
 			if err == nil {
-				rawURL = base.ResolveReference(ref).String()
+				resolved := base.ResolveReference(ref).String()
+				logrus.Debugf("navigate: resolved %q -> %q", rawURL, resolved)
+				rawURL = resolved
 			}
 		}
 	}
 
+	logrus.Infof("Navigating to %s", rawURL)
 	a.addrBar.SetText(rawURL)
 	a.docWidgets = nil
 	a.loading = true
@@ -513,7 +538,13 @@ func (a *AppState) navigate(rawURL string) {
 
 	url := rawURL
 	go func() {
+		logrus.Debugf("Fetch goroutine started for %s", url)
 		doc, err := a.fetchDocument(url)
+		if err != nil {
+			logrus.Errorf("Fetch failed for %s: %v", url, err)
+		} else {
+			logrus.Infof("Fetch succeeded for %s (%d elements)", url, len(doc.Parsed))
+		}
 		a.fetchCh <- fetchResult{doc: doc, url: url, err: err}
 		a.window.Invalidate()
 	}()
@@ -525,6 +556,7 @@ func (a *AppState) ensureSession() error {
 	defer a.samMu.Unlock()
 
 	if a.samStream != nil {
+		logrus.Debug("SAM session already established; reusing")
 		return nil
 	}
 
@@ -533,12 +565,14 @@ func (a *AppState) ensureSession() error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to SAM bridge at %s: %w\n\nIs i2pd running?", a.cfg.SAMAddr, err)
 	}
+	logrus.Infof("Connected to SAM bridge at %s", a.cfg.SAMAddr)
 	samHost, samPort, _ := net.SplitHostPort(a.cfg.SAMAddr)
 	sam.Config.SamHost = samHost
 	sam.Config.SamPort = samPort
 
 	var keys i2pkeys.I2PKeys
 	if a.cfg.ClientI2PKeys == "" {
+		logrus.Debug("No saved I2P keys; generating new EdDSA keys")
 		keys, err = sam.NewKeys("SIGNATURE_TYPE=EdDSA_SHA512_Ed25519")
 		if err != nil {
 			sam.Close()
@@ -551,15 +585,19 @@ func (a *AppState) ensureSession() error {
 		}
 		a.cfg.ClientI2PKeys = buf.String()
 		_ = saveConfig(a.cfg)
+		logrus.Debugf("I2P client destination: %s.b32.i2p", keys.Addr().Base32())
 	} else {
+		logrus.Debug("Loading saved I2P client keys")
 		keys, err = i2pkeys.LoadKeysIncompat(strings.NewReader(a.cfg.ClientI2PKeys))
 		if err != nil {
 			sam.Close()
 			return fmt.Errorf("failed to parse saved I2P keys: %w", err)
 		}
+		logrus.Debugf("I2P client destination: %s.b32.i2p", keys.Addr().Base32())
 	}
 
 	sessionID := fmt.Sprintf("mipzda-gio-%d", time.Now().UnixNano())
+	logrus.Debugf("Creating stream session %q", sessionID)
 	stream, err := sam.NewStreamSession(sessionID, keys, sam3.Options_Default)
 	if err != nil {
 		sam.Close()
@@ -568,7 +606,7 @@ func (a *AppState) ensureSession() error {
 
 	a.samConn = sam
 	a.samStream = stream
-	logrus.Info("I2P stream session established.")
+	logrus.Info("I2P stream session established")
 	return nil
 }
 
@@ -596,6 +634,8 @@ func (a *AppState) checkTOFU(host string, cert *x509.Certificate) error {
 }
 
 func (a *AppState) fetchDocument(rawURL string) (Document, error) {
+	logrus.Infof("fetchDocument: %s", rawURL)
+
 	if !strings.HasPrefix(rawURL, "gemini://") {
 		return Document{}, fmt.Errorf("scheme must be gemini://")
 	}
@@ -605,6 +645,7 @@ func (a *AppState) fetchDocument(rawURL string) (Document, error) {
 	}
 	host := parsed.Hostname()
 
+	logrus.Debug("Ensuring SAM session")
 	if err := a.ensureSession(); err != nil {
 		return Document{}, err
 	}
@@ -613,7 +654,11 @@ func (a *AppState) fetchDocument(rawURL string) (Document, error) {
 	stream := a.samStream
 	a.samMu.Unlock()
 
+	logrus.Debugf("Building Gemini client for host %q", host)
 	client := &gemini.Client{
+		// NoHostnameCheck: b32.i2p addresses are not valid TLS SNI hostnames.
+		// NoTimeCheck: self-signed certs on hidden services often have unusual validity windows.
+		// TOFU (below) provides the identity guarantee instead.
 		NoHostnameCheck: true,
 		NoTimeCheck:     true,
 		Proxy: func(_ *net.Dialer, addr string) (net.Conn, error) {
@@ -621,12 +666,14 @@ func (a *AppState) fetchDocument(rawURL string) (Document, error) {
 			if err != nil {
 				dialHost = addr
 			}
-			logrus.Debugf("Dialing I2P address: %s", dialHost)
+			logrus.Infof("Dialing I2P destination %s", dialHost)
 			conn, err := stream.DialI2P(i2pkeys.I2PAddr(dialHost))
 			if err != nil {
 				logrus.Errorf("DialI2P failed for %s: %v", dialHost, err)
+				// The session appears broken; reset so the next fetch recreates it.
 				a.samMu.Lock()
 				if a.samStream == stream {
+					logrus.Warn("Resetting broken SAM session")
 					a.samStream.Close()
 					a.samStream = nil
 					a.samConn.Close()
@@ -635,10 +682,12 @@ func (a *AppState) fetchDocument(rawURL string) (Document, error) {
 				a.samMu.Unlock()
 				return nil, err
 			}
+			logrus.Infof("I2P stream established to %s", dialHost)
 			return conn, nil
 		},
 	}
 
+	logrus.Debugf("Sending Gemini request to %s", rawURL)
 	resp, err := client.FetchWithCert(rawURL, []byte(a.cfg.ClientTLSCert), []byte(a.cfg.ClientTLSKey))
 	if err != nil {
 		if strings.Contains(err.Error(), "CANT_REACH_PEER") || strings.Contains(err.Error(), "Can not reach peer") {
@@ -647,11 +696,15 @@ func (a *AppState) fetchDocument(rawURL string) (Document, error) {
 		return Document{}, fmt.Errorf("gemini fetch failed: %w", err)
 	}
 	defer resp.Body.Close()
+	logrus.Infof("Gemini response: status %d, meta %q", resp.Status, resp.Meta)
 
 	if resp.Cert != nil {
+		logrus.Debugf("Checking TOFU for host %q", host)
 		if err := a.checkTOFU(host, resp.Cert); err != nil {
 			return Document{}, err
 		}
+	} else {
+		logrus.Warnf("No TLS certificate in response from %s (TOFU skipped)", host)
 	}
 
 	if resp.Status != 20 {
@@ -662,11 +715,15 @@ func (a *AppState) fetchDocument(rawURL string) (Document, error) {
 	if err != nil {
 		return Document{}, fmt.Errorf("failed to read response body: %w", err)
 	}
+	logrus.Debugf("Response body: %d bytes", len(body))
 
-	return ParseGemtext(string(body)), nil
+	doc := ParseGemtext(string(body))
+	logrus.Debugf("Parsed document: title=%q, %d elements", doc.Title, len(doc.Parsed))
+	return doc, nil
 }
 
 func (a *AppState) cleanup() {
+	logrus.Info("Shutting down: closing SAM session")
 	a.samMu.Lock()
 	defer a.samMu.Unlock()
 	if a.samStream != nil {
