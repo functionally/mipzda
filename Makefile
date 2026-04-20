@@ -1,0 +1,10 @@
+.PHONY: create-avd run-emulator wait-emulator
+
+create-avd:
+	echo "no" | avdmanager create avd -n my_emulator -k "system-images;android-34;google_apis;x86_64" --force
+
+run-emulator:
+	emulator -avd my_emulator
+
+wait-emulator:
+	adb wait-for-device shell 'while [[ -z $$(getprop sys.boot_completed) ]]; do sleep 1; done;'

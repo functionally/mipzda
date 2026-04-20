@@ -1,18 +1,25 @@
-.PHONY: all run tidy android-amd64 android-arm64
+.PHONY: all run tidy install-android launch-android
 
-all: mipzda-gio
+all: mipzda mipzda_gio_amd64.apk mipzda_gio_arm64.apk
 
-run: mipzda-gio
+run: mipzda
 	./$<
 
-mipzda-gio: main.go config.go document.go cert.go go.mod go.sum
+mipzda: main.go config.go document.go cert.go go.mod go.sum
 	go build -buildvcs=false -o $@
 
-android-amd64: main.go config.go document.go cert.go go.mod go.sum
-	go run gioui.org/cmd/gogio -target android -arch amd64 -appid io.i2p.portal.gio -o mipzda-gio-amd64.apk .
+mipzda_gio_amd64.apk: main.go config.go document.go cert.go go.mod go.sum
+	go run gioui.org/cmd/gogio -target android -arch amd64 -appid io.i2p.portal.gio -o $@ .
 
-android-arm64: main.go config.go document.go cert.go go.mod go.sum
-	go run gioui.org/cmd/gogio -target android -arch arm64 -appid io.i2p.portal.gio -o mipzda-gio-arm64.apk .
+mipzda_gio_arm64.apk: main.go config.go document.go cert.go go.mod go.sum
+	go run gioui.org/cmd/gogio -target android -arch amd64 -appid io.i2p.portal.gio -o $@ .
 
 tidy:
 	go mod tidy
+
+install-android: mipzda_gio_amd64.apk
+	adb wait-for-device shell 'while [[ -z $$(getprop sys.boot_completed) ]]; do sleep 1; done;'
+	adb install -r $<
+
+launch-android: install-android
+	adb shell monkey -p io.i2p.portal.gio -c android.intent.category.LAUNCHER 1

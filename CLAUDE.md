@@ -22,6 +22,7 @@ Two parallel client implementations are under evaluation:
 
 - **`mipzda-fyne/`** — Original implementation using the [Fyne](https://fyne.io/) UI toolkit. Cross-platform (Linux, Android). Text in rendered Gemtext is not selectable (a known Fyne limitation up to v2.7.3).
 - **`mipzda-gio/`** — Port using the [Gio](https://gioui.org/) UI toolkit. Same target platforms. Body text is selectable via `widget.Editor` (read-only). Gio uses an immediate-mode programming model. Does not include the embedded I2P router (requires an external `i2pd`/SAM bridge).
+  - **TODO:** Layout polish needed — heading sizes, link styling, padding, and overall visual hierarchy need refinement to match a browser-quality reading experience.
 
 ## Development Notes
 

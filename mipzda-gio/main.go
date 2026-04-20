@@ -218,6 +218,7 @@ func main() {
 		a.addrBar.SingleLine = true
 		a.addrBar.Submit = true
 		a.setCfgAddr.SingleLine = true
+		a.docList.Axis = layout.Vertical
 
 		logrus.Info("Entering Gio event loop")
 		if err := a.run(); err != nil {
@@ -585,7 +586,7 @@ func (a *AppState) ensureSession() error {
 		}
 		a.cfg.ClientI2PKeys = buf.String()
 		_ = saveConfig(a.cfg)
-		logrus.Debugf("I2P client destination: %s.b32.i2p", keys.Addr().Base32())
+		logrus.Debugf("I2P client destination: %s", keys.Addr().Base32())
 	} else {
 		logrus.Debug("Loading saved I2P client keys")
 		keys, err = i2pkeys.LoadKeysIncompat(strings.NewReader(a.cfg.ClientI2PKeys))
@@ -593,7 +594,7 @@ func (a *AppState) ensureSession() error {
 			sam.Close()
 			return fmt.Errorf("failed to parse saved I2P keys: %w", err)
 		}
-		logrus.Debugf("I2P client destination: %s.b32.i2p", keys.Addr().Base32())
+		logrus.Debugf("I2P client destination: %s", keys.Addr().Base32())
 	}
 
 	sessionID := fmt.Sprintf("mipzda-gio-%d", time.Now().UnixNano())
