@@ -37,6 +37,7 @@
           # fyne
             gh
             go
+            gradle
             jdk17
             libglvnd
             libx11

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base application theme. The Compose MaterialTheme handles colours/typography;
+         this XML theme just suppresses the legacy ActionBar. -->
+    <style name="Theme.Mipzda" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
