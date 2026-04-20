@@ -16,10 +16,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import mipzda.Client
 import mipzda.Document
@@ -39,9 +43,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         goClient = Client(filesDir.absolutePath)
         setContent {
-            MipzdaTheme {
-                MipzdaApp(client = goClient)
-            }
+            MipzdaApp(client = goClient)
         }
     }
 
@@ -58,11 +60,12 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MipzdaApp(client: Client) {
-    var urlText     by remember { mutableStateOf("") }
-    var currentUrl  by remember { mutableStateOf("") }
-    var document    by remember { mutableStateOf<Document?>(null) }
-    var status      by remember { mutableStateOf("Ready") }
-    var isLoading   by remember { mutableStateOf(false) }
+    var fontSize     by remember { mutableStateOf(client.getFontSize().toFloat()) }
+    var urlText      by remember { mutableStateOf("") }
+    var currentUrl   by remember { mutableStateOf("") }
+    var document     by remember { mutableStateOf<Document?>(null) }
+    var status       by remember { mutableStateOf("Ready") }
+    var isLoading    by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -103,9 +106,14 @@ fun MipzdaApp(client: Client) {
     }
 
     if (showSettings) {
-        SettingsDialog(client = client, onDismiss = { showSettings = false })
+        SettingsDialog(
+            client = client,
+            onDismiss = { showSettings = false },
+            onFontSizeChange = { fontSize = it },
+        )
     }
 
+    MipzdaTheme(fontSizeSp = fontSize) {
     Scaffold(
         topBar = {
             Surface(shadowElevation = 4.dp) {
@@ -168,6 +176,7 @@ fun MipzdaApp(client: Client) {
             }
         }
     }
+    } // MipzdaTheme
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -291,22 +300,41 @@ fun PreLine(text: String) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-fun SettingsDialog(client: Client, onDismiss: () -> Unit) {
-    var samAddr by remember { mutableStateOf(client.getSAMAddr()) }
+fun SettingsDialog(
+    client: Client,
+    onDismiss: () -> Unit,
+    onFontSizeChange: (Float) -> Unit,
+) {
+    var samAddr      by remember { mutableStateOf(client.getSAMAddr()) }
+    var fontSizeText by remember { mutableStateOf("%.1f".format(client.getFontSize())) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Settings") },
         text = {
-            OutlinedTextField(
-                value = samAddr,
-                onValueChange = { samAddr = it },
-                label = { Text("SAM Bridge Address") },
-                singleLine = true,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = samAddr,
+                    onValueChange = { samAddr = it },
+                    label = { Text("SAM Bridge Address") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = fontSizeText,
+                    onValueChange = { fontSizeText = it },
+                    label = { Text("Font Size (sp)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = {
                 client.setSAMAddr(samAddr)
+                fontSizeText.toFloatOrNull()?.let { size ->
+                    client.setFontSize(size.toDouble())
+                    onFontSizeChange(size)
+                }
                 onDismiss()
             }) { Text("Save") }
         },
@@ -321,9 +349,29 @@ fun SettingsDialog(client: Client, onDismiss: () -> Unit) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-fun MipzdaTheme(content: @Composable () -> Unit) {
+fun MipzdaTheme(fontSizeSp: Float = 16f, content: @Composable () -> Unit) {
+    // Scale all typography entries proportionally from the Material3 defaults,
+    // which are defined relative to a 16sp body size.
+    val scale = fontSizeSp / 16f
+    val base  = Typography()
+    fun TextStyle.scaled() = copy(fontSize = (fontSize.value * scale).sp)
+    val typography = Typography(
+        headlineLarge  = base.headlineLarge.scaled(),
+        headlineMedium = base.headlineMedium.scaled(),
+        headlineSmall  = base.headlineSmall.scaled(),
+        titleLarge     = base.titleLarge.scaled(),
+        titleMedium    = base.titleMedium.scaled(),
+        titleSmall     = base.titleSmall.scaled(),
+        bodyLarge      = base.bodyLarge.scaled(),
+        bodyMedium     = base.bodyMedium.scaled(),
+        bodySmall      = base.bodySmall.scaled(),
+        labelLarge     = base.labelLarge.scaled(),
+        labelMedium    = base.labelMedium.scaled(),
+        labelSmall     = base.labelSmall.scaled(),
+    )
     MaterialTheme(
         colorScheme = lightColorScheme(),
-        content = content,
+        typography  = typography,
+        content     = content,
     )
 }

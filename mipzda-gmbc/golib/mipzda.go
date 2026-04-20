@@ -69,6 +69,27 @@ func (c *Client) SetSAMAddr(addr string) {
 	c.resetSessionLocked()
 }
 
+// GetFontSize returns the persisted font size in sp. Defaults to 16.0 if unset.
+func (c *Client) GetFontSize() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfg.FontSize <= 0 {
+		return DefaultFontSize
+	}
+	return c.cfg.FontSize
+}
+
+// SetFontSize persists the font size in sp. Values outside [8, 48] are ignored.
+func (c *Client) SetFontSize(size float64) {
+	if size < 8 || size > 48 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.FontSize = size
+	_ = saveConfig(c.cfg, c.dataDir)
+}
+
 // ClearTOFUPin removes the pinned certificate fingerprint for host, allowing
 // the next connection to that host to accept whatever certificate it presents.
 func (c *Client) ClearTOFUPin(host string) {

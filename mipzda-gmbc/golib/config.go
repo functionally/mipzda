@@ -9,8 +9,11 @@ import (
 
 // Config holds all persistent application settings.
 // It is serialised to a YAML file in the app's private data directory.
+const DefaultFontSize = 16.0
+
 type Config struct {
 	SAMAddr       string            `yaml:"sam_addr"`
+	FontSize      float64           `yaml:"font_size,omitempty"`
 	ClientTLSCert string            `yaml:"client_tls_cert"`
 	ClientTLSKey  string            `yaml:"client_tls_key"`
 	ClientI2PKeys string            `yaml:"client_i2p_keys"`
